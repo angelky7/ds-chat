@@ -1,5 +1,7 @@
 import { Zip, ZipPassThrough } from 'fflate'
 
+import { BackupCancelledError } from './errors.js'
+
 // ZIP32 字段中的哨兵值表示需要 ZIP64；当前格式不支持 ZIP64。
 const ZIP64_SIZE = 0xffffffff
 const ZIP64_COUNT = 0xffff
@@ -39,13 +41,19 @@ const entryName = (name: string) => {
 }
 
 /** STORE 流式写入；成品必须能再次导入。 */
-export const writeArchive = async (entries: { name: string; blob: Blob }[]): Promise<Blob> => {
+export const writeArchive = async (
+  entries: { name: string; blob: Blob }[],
+  onBytes?: (done: number, total: number) => void,
+  shouldCancel?: () => boolean
+): Promise<Blob> => {
   if (entries.length >= ZIP64_COUNT) {
     throw new ArchiveLimitError()
   }
   const names = new Set<string>()
   let dataSize = 0
   let directorySize = 0
+  // 进度按数据字节计：图片占大头，按条目数会长时间停在同一个数上。
+  let dataBytes = 0
   const prepared = entries.map(({ name, blob }) => {
     const normalized = entryName(name)
     if (names.has(normalized.name)) {
@@ -55,6 +63,7 @@ export const writeArchive = async (entries: { name: string; blob: Blob }[]): Pro
     if (blob.size >= ZIP64_SIZE) {
       throw new ArchiveLimitError()
     }
+    dataBytes += blob.size
     dataSize += blob.size + 46 + normalized.byteLength
     directorySize += 46 + normalized.byteLength
     if (dataSize >= ZIP64_SIZE || directorySize >= ZIP64_SIZE) {
@@ -66,6 +75,7 @@ export const writeArchive = async (entries: { name: string; blob: Blob }[]): Pro
   const expectedSize = dataSize + directorySize + 22
   const chunks: Blob[] = []
   let size = 0
+  let sent = 0
   let completed = false
   const zip = new Zip((error, chunk, final) => {
     if (error) {
@@ -80,6 +90,10 @@ export const writeArchive = async (entries: { name: string; blob: Blob }[]): Pro
   })
   try {
     for (const { name, blob } of prepared) {
+      // 导出可中途取消：打包出来的 Blob 尚未交给下载，丢掉不会有副作用。
+      if (shouldCancel?.()) {
+        throw new BackupCancelledError()
+      }
       const entry = new ZipPassThrough(name)
       entry.mtime = new Date(1980, 0, 1)
       zip.add(entry)
@@ -92,10 +106,12 @@ export const writeArchive = async (entries: { name: string; blob: Blob }[]): Pro
             break
           }
           written += value.byteLength
+          sent += value.byteLength
           if (written > blob.size) {
             invalid()
           }
           entry.push(value)
+          onBytes?.(sent, dataBytes)
         }
         if (written !== blob.size) {
           invalid()

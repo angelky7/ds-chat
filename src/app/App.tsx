@@ -19,6 +19,7 @@ import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
 import { ensureApiKey } from '../components/settings/settingsDialogState.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
+import { BackupProgressDialog } from '../components/settings/BackupProgressDialog.js'
 import { HistorySearch } from '../components/search/HistorySearch.js'
 import { openHistorySearch } from '../components/search/historySearchState.js'
 import { Toast } from '../components/base/Toast.js'
@@ -176,6 +177,8 @@ export const App = () => {
         <SettingsDialog />
       </div>
       <HistorySearch />
+      {/* 备份进度挂在根节点：整库替换期间设置弹窗可能被收起，进度不该跟着消失 */}
+      <BackupProgressDialog />
       <Toast />
     </>
   )

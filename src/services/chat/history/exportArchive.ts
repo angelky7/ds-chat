@@ -1,5 +1,7 @@
 import * as db from '../db.js'
 import type { Session } from '../types.js'
+import type { ProgressHandlers } from './backupProgress.js'
+import { BackupCancelledError } from './errors.js'
 import { EXPORT_FORMAT_VERSION, type Manifest, type SessionIndexEntry } from './format.js'
 import { INDEX_PATH, MANIFEST_PATH, imagePath, sessionPath } from './paths.js'
 import { toIndexEntry, toSessionFile } from './toArchive.js'
@@ -10,16 +12,25 @@ const json = (value: unknown) => new Blob([JSON.stringify(value)], { type: 'appl
 /**
  * 按导出格式生成 ZIP：manifest → 全部会话 JSON → index → 全部图片。没有账号信息，不写 user.json。
  * 只写出本地有原件的图片，每个会话目录各写一份；其他附件只有元数据。
+ * `progress` 用于进度弹窗：读取阶段按会话数、打包阶段按字节。
  */
 export const exportArchive = async (
-  sessions: Iterable<Session> | AsyncIterable<Session>
+  sessions: Iterable<Session> | AsyncIterable<Session>,
+  progress: ProgressHandlers = {},
+  totalSessions = 0
 ): Promise<Blob> => {
+  progress.onStage?.('reading')
   const manifest: Manifest = { export_format_version: EXPORT_FORMAT_VERSION }
   const entries = [{ name: MANIFEST_PATH, blob: json(manifest) }]
   const imageEntries: { name: string; blob: Blob }[] = []
   const index: SessionIndexEntry[] = []
   const originals = new Map<string, Blob | undefined>()
+  let done = 0
   for await (const session of sessions) {
+    // 导出可中途取消：ZIP 还没生成完，丢掉不会有副作用。
+    if (progress.shouldCancel?.()) {
+      throw new BackupCancelledError()
+    }
     for (const message of session.messages) {
       if (message.role === 'user') {
         for (const file of message.files) {
@@ -44,7 +55,14 @@ export const exportArchive = async (
       imageEntries.push({ name, blob })
     }
     index.push(toIndexEntry(data))
+    done += 1
+    progress.onProgress?.(done, totalSessions, 'items')
   }
   entries.push({ name: INDEX_PATH, blob: json(index) })
-  return writeArchive(entries.concat(imageEntries))
+  progress.onStage?.('writing')
+  return writeArchive(
+    entries.concat(imageEntries),
+    (sent, total) => progress.onProgress?.(sent, total, 'bytes'),
+    progress.shouldCancel
+  )
 }

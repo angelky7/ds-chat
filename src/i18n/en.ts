@@ -380,6 +380,22 @@ export const en = {
   historyImportOutdated: 'Import failed: your browser is too old. Update iOS / Safari or use the latest Chrome and try again.',
   historyImportStorageFull:
     'Import failed: not enough local storage to save chat images. Free up browser or device space and try again.',
+  historyBackupProgressImportTitle: 'Importing chat history',
+  historyBackupProgressExportTitle: 'Exporting chat history',
+  historyBackupProgressChecking: 'Checking the file…',
+  historyBackupProgressReadingImport: 'Reading the backup',
+  historyBackupProgressWritingImport: 'Saving to this device',
+  historyBackupProgressReadingExport: 'Reading chats',
+  historyBackupProgressWritingExport: 'Packing the backup',
+  historyBackupProgressImportHint:
+    'Importing replaces all chats and attachments on this device with the backup.',
+  historyBackupProgressExportHint:
+    'The export contains every chat and the local image originals, but no API keys.',
+  historyBackupProgressCancelImport: 'Cancel import',
+  historyBackupProgressCancelExport: 'Cancel export',
+  historyBackupProgressCancelling: 'Cancelling…',
+  historyBackupCancelledImport: 'Import cancelled — your existing chats were not changed.',
+  historyBackupCancelledExport: 'Export cancelled — nothing was changed on this device.',
   historyExportFailed: 'Export failed: {message}',
   exportAllLabel: 'Export all chats',
   historyExportDescription:

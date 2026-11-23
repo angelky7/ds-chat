@@ -290,10 +290,19 @@ export const updateStagingFileTypes = async (types: ReadonlyMap<string, string>)
 /**
  * 导入完成后用暂存替换正式数据：同一事务中替换会话、摘要和原件，并清空暂存。
  * 逐条游标复制，同一时间只读取一条记录；事务失败时整体回滚，正式数据不变。
+ * `onProgress` 按搬移的记录条数（会话 + 原件各一条）汇报，供导入进度弹窗使用。
  */
-export const commitStaging = async (): Promise<SessionSummary[]> => {
+export const commitStaging = async (
+  onProgress?: (done: number, total: number) => void
+): Promise<SessionSummary[]> => {
+  const database = await getDB()
+  // 先数一遍总量：两个 count 都走索引计数，比搬移本身便宜得多。
+  const total = onProgress
+    ? (await database.count('sessionsStaging')) + (await database.count('filesStaging'))
+    : 0
+  let moved = 0
   const summaries: SessionSummary[] = []
-  const tx = (await getDB()).transaction(
+  const tx = database.transaction(
     ['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging'],
     'readwrite'
   )
@@ -310,6 +319,8 @@ export const commitStaging = async (): Promise<SessionSummary[]> => {
         cursor = await cursor.continue()
       ) {
         await target.put(cursor.value)
+        moved += 1
+        onProgress?.(moved, total)
         if (to === 'sessions') {
           const summary = storedSummary(cursor.value as Session)
           await tx.objectStore('sessionSummaries').put(summary)

@@ -3,11 +3,17 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { IconDownloadOutline16, IconUploadOutline14 } from '../base/icons.js'
 import {
+  BackupCancelledError,
   BackupError,
   clearHistory,
   exportHistory,
   importHistory,
 } from '../../services/chat/backup.js'
+import {
+  beginBackupProgress,
+  endBackupProgress,
+  progressHandlers,
+} from '../../services/chat/history/backupProgress.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
@@ -42,10 +48,16 @@ const useHistoryImport = () => {
     setFile(null)
     setBusy(true)
     setStatus(null)
+    beginBackupProgress('import')
     try {
-      const count = await importHistory(file)
+      const count = await importHistory(file, progressHandlers)
       setStatus({ key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })
     } catch (error) {
+      // 用户在进度弹窗里点了取消：不是失败，原有对话也没有改动。
+      if (error instanceof BackupCancelledError) {
+        setStatus({ key: 'historyBackupCancelledImport' })
+        return
+      }
       const reason = error instanceof Error ? error.message : String(error)
       // 旧浏览器缺少新内置方法时会抛英文 TypeError，别把它原样展示给用户。
       const outdated = /is not a function|is not defined|undefined\)/i.test(reason)
@@ -61,6 +73,7 @@ const useHistoryImport = () => {
               : { key: 'historyImportFailedReason', params: { message: reason }, error: true }
       )
     } finally {
+      endBackupProgress()
       importing.current = false
       setBusy(false)
     }
@@ -198,8 +211,9 @@ const ExportHistory = ({ disabled }: { disabled: boolean }) => {
   const onExport = async () => {
     setBusy(true)
     setStatus(null)
+    beginBackupProgress('export')
     try {
-      const { name, blob } = await exportHistory()
+      const { name, blob } = await exportHistory(progressHandlers)
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
@@ -207,8 +221,13 @@ const ExportHistory = ({ disabled }: { disabled: boolean }) => {
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 10_000)
     } catch (error) {
-      setStatus(errorStatus('historyExportFailed', error))
+      setStatus(
+        error instanceof BackupCancelledError
+          ? { key: 'historyBackupCancelledExport' }
+          : errorStatus('historyExportFailed', error)
+      )
     } finally {
+      endBackupProgress()
       setBusy(false)
     }
   }

@@ -293,12 +293,25 @@ export type ArchiveEntry = {
   stream: AsyncIterable<Uint8Array>
 }
 
+/** 导入进度回调：已解压字节数与归档解压后的总字节数 */
+export type ArchiveBytesReporter = (loaded: number, total: number) => void
+
 /**
  * 按条目在文件中的物理顺序逐条、逐块解压，跳过目录条目。
  * 调用方必须消费完当前条目的数据，再请求下一个条目。
+ * 传入 onBytes 时按解压后的字节数汇报进度，总量取自中央目录声明的解压后大小。
  */
-export async function* readArchive(file: File): AsyncGenerator<ArchiveEntry> {
+export async function* readArchive(
+  file: File,
+  onBytes?: ArchiveBytesReporter
+): AsyncGenerator<ArchiveEntry> {
   const directory = await readDirectory(file)
+  // 目录条目不计入总量：它们没有数据，也不产出 ArchiveEntry。
+  const total = directory.entries.reduce(
+    (sum, entry) => (entry.path.endsWith('/') ? sum : sum + entry.size),
+    0
+  )
+  let completedBytes = 0
   for (const [index, entry] of directory.entries.entries()) {
     const boundary = directory.entries[index + 1]?.offset ?? directory.offset
     const start = await readEntryOffset(file, entry, boundary)
@@ -319,6 +332,8 @@ export async function* readArchive(file: File): AsyncGenerator<ArchiveEntry> {
         if (chunk.length) {
           pending.push(chunk)
         }
+        // 进度按已消费的原始字节报，调用方负责节流。
+        onBytes?.(completedBytes + written, total)
       }
       const inflate = entry.method === 8 ? new Inflate(append) : null
       for (let offset = 0; offset < entry.compressedSize; offset += READ_CHUNK_BYTES) {
@@ -352,6 +367,7 @@ export async function* readArchive(file: File): AsyncGenerator<ArchiveEntry> {
     if (!completed) {
       invalid()
     }
+    completedBytes += entry.size
   }
 }
 
