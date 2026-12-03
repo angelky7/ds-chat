@@ -8,8 +8,8 @@
      悬停行：文字与短横线转主文字色，底色不变
    官网的 rgb(129,133,140) / rgb(15,17,21) 正好等于本项目的 label-tertiary / label-primary，
    所以这里用 token 而不是硬编码，深色主题自动跟随。
-   容器宽度恒定，收起态只靠透明度隐藏文字，
-   这样鼠标从短横线移进面板的途中不会掉出悬停区。 */
+   收起态只有短横线那一条窄带接收鼠标（见文件末尾），
+   容器虽然固定 240px 宽，但不会在正文上提前触发，也不挡选词。 */
 .root {
   position: fixed;
   top: 12vh;
@@ -94,7 +94,8 @@
   opacity: 1;
 }
 
-/* 短横线所在的固定 16×20 槽位：展开与否都占位，位置不跳 */
+/* 短横线所在的固定 16×20 槽位：展开与否都占位，位置不跳。
+   收起态它是唯一的命中区（见文件末尾 pointer-events 规则）。 */
 .marker {
   display: flex;
   flex: 0 0 auto;
@@ -146,6 +147,21 @@
 
 .active:hover .tick {
   background-color: var(--dsw-alias-brand-primary);
+}
+
+/* 收起态：只有短横线那一条窄带接收鼠标，其余区域一律穿透。
+   容器宽 240px 是为了展开时和官网一致，但收起时若整块都算命中区，
+   鼠标还停在正文中间就会误触发，也挡住选词。
+   用 data 属性而不是 :not(.expanded)，避免 CSS Modules 哈希类名组合失配。 */
+.root[data-round-outline='collapsed'],
+.root[data-round-outline='collapsed'] .list,
+.root[data-round-outline='collapsed'] .row {
+  pointer-events: none;
+}
+
+.root[data-round-outline='collapsed'] .marker {
+  pointer-events: auto;
+  cursor: pointer;
 }
 
 /* 只在横屏显示：竖屏交给移动端布局，浮层会压住正文 */

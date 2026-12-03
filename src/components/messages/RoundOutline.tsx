@@ -139,10 +139,6 @@ export const RoundOutline = ({
       data-round-outline={open ? 'expanded' : 'collapsed'}
       role="navigation"
       aria-label={t('roundOutline')}
-      onMouseEnter={() => {
-        cancelClose()
-        setHovered(true)
-      }}
       onMouseLeave={scheduleClose}
       // 键盘用户无法「悬停」：Tab 进列表时展开，焦点离开后收起
       onFocus={() => {
@@ -173,7 +169,15 @@ export const RoundOutline = ({
               }}
             >
               <span className={styles.label}>{summaries[index]}</span>
-              <span className={styles.marker}>
+              <span
+                className={styles.marker}
+                // 收起态只有这一条窄带算命中区：鼠标碰到短横线才展开，
+                // 停在正文或容器空白处不会误触发。
+                onMouseEnter={() => {
+                  cancelClose()
+                  setHovered(true)
+                }}
+              >
                 <span className={styles.tick} data-round-outline-tick />
               </span>
             </button>
