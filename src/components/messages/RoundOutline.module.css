@@ -1,60 +1,35 @@
-/* 右侧轮次导航：收起时只有一个半透明的条纹按钮，展开后是浮层列表。
-   贴靠视口上方而不是垂直居中：面板一展开就能看到第一条问题，也不会盖住正文中间那一段。
-   面板绝对定位在按钮左侧：按钮位置不随展开变化，鼠标停在原处不会突然落空。 */
+/* 右侧轮次导航，一比一复刻 DeepSeek 官网。
+   数值取自官网实测（chat.deepseek.com 的 computed style）：
+     容器 240×300、圆角 16px、右距 16px、内容区 padding 15px 0 0 24px
+     行   210×30、右对齐（justify-content: flex-end）、右侧留 8px
+     摘要 13px/20px、单行省略、右侧留 12px、收起时 opacity 0
+     短横线 8×2、圆角 4px
+     当前轮：同一元素 transform: scale(1.5) 并变品牌蓝，摘要同步变蓝加粗
+     悬停行：文字与短横线转主文字色，底色不变
+   官网的 rgb(129,133,140) / rgb(15,17,21) 正好等于本项目的 label-tertiary / label-primary，
+   所以这里用 token 而不是硬编码，深色主题自动跟随。
+   容器宽度恒定，收起态只靠透明度隐藏文字，
+   这样鼠标从短横线移进面板的途中不会掉出悬停区。 */
 .root {
   position: fixed;
   top: 12vh;
-  right: 14px;
+  right: 16px;
   z-index: 20;
-}
-
-.toggle {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 50%;
-  background-color: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-tertiary);
-  cursor: pointer;
-  opacity: 0.6;
-  transition: opacity 0.2s ease-in-out;
-}
-
-.root:hover .toggle,
-.expanded .toggle {
-  opacity: 1;
-}
-
-.toggle span {
-  width: 12px;
-  height: 1.5px;
-  border-radius: 1px;
-  background-color: currentColor;
-}
-
-.expanded .toggle span:nth-child(2) {
-  width: 8px;
-}
-
-.panel {
-  position: absolute;
-  top: 0;
-  right: 36px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 208px;
-  max-height: min(72vh, 720px);
-  padding: 6px;
-  overflow-y: auto;
+  width: 240px;
+  height: 300px;
+  max-width: 240px;
+  overflow: hidden;
   border-radius: 16px;
+  background-color: transparent;
+  box-shadow: none;
+  transition:
+    background-color 0.2s ease-in-out,
+    box-shadow 0.2s ease-in-out;
+}
+
+.expanded {
   background-color: var(--dsw-alias-bg-layer-2);
   box-shadow:
     inset 0 0 0 1px var(--dsw-alias-border-inverted),
@@ -62,53 +37,128 @@
     0 12px 32px 0 rgba(0, 0, 0, 0.08);
 }
 
-.item {
+.list {
+  display: block;
+  width: 240px;
+  height: 300px;
+  padding: 15px 0 0 24px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+
+.list::-webkit-scrollbar {
+  display: none;
+}
+
+/* 行：右对齐，高度固定 30px */
+.row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  justify-content: flex-end;
+  flex: 0 1 auto;
+  width: 210px;
+  height: 30px;
+  margin: 0 8px 0 0;
+  padding: 0;
   border: none;
-  border-radius: 10px;
+  border-radius: 0;
   background-color: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.15s ease-in-out;
 }
 
-.item:hover {
-  background-color: var(--dsw-alias-interactive-bg-hover);
-}
-
-.active {
-  color: var(--dsw-alias-brand-text);
-}
-
+/* 摘要：13px、单行省略、右侧 12px，收起态完全透明 */
 .label {
-  flex: 1;
-  min-width: 0;
+  display: block;
+  flex: 0 1 auto;
+  max-width: none;
+  height: 20px;
+  margin: 0 12px 0 0;
   overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 20px;
   white-space: nowrap;
   text-overflow: ellipsis;
+  opacity: 0;
+  transition:
+    opacity 0.1s ease-in-out,
+    color 0.2s ease-in-out;
+}
+
+.expanded .label {
+  opacity: 1;
+}
+
+/* 短横线所在的固定 16×20 槽位：展开与否都占位，位置不跳 */
+.marker {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 20px;
+}
+
+/* 短横线本体：官网用同一元素放大 1.5 倍表示当前轮。
+   官网是 rgba(0,0,0,.16)，这里用 tertiary 色 + color-mix 表达同样的浅淡程度，
+   深浅主题都能自适应，且不额外叠 opacity（否则会和悬停态互相干扰）。 */
+.tick {
+  display: block;
+  flex: 0 0 auto;
+  width: 8px;
+  height: 2px;
+  border-radius: 4px;
+  background-color: color-mix(in srgb, var(--dsw-alias-label-tertiary) 32%, transparent);
+  transition:
+    background-color 0.2s ease-in-out,
+    transform 0.2s ease-in-out;
+}
+
+/* 当前轮：放大 1.5 倍 + 品牌蓝，摘要同步变蓝加粗 */
+.active .tick {
+  background-color: var(--dsw-alias-brand-primary);
+  transform: scale(1.5);
 }
 
 .active .label {
+  color: var(--dsw-alias-brand-text);
   font-weight: 500;
 }
 
-/* 当前轮右侧的短横指示 */
-.bar {
-  flex-shrink: 0;
-  width: 12px;
-  height: 2px;
-  border-radius: 1px;
-  background-color: currentColor;
-  opacity: 0;
+/* 悬停某一行：文字与短横线一起转成主文字色（官网实测 rgb(15,17,21)），不改底色 */
+.row:hover .label {
+  color: var(--dsw-alias-label-primary);
 }
 
-.active .bar {
-  opacity: 1;
+.row:hover .tick {
+  background-color: var(--dsw-alias-label-primary);
+}
+
+/* 当前轮悬停时仍是品牌蓝 */
+.active:hover .label {
+  color: var(--dsw-alias-brand-text);
+}
+
+.active:hover .tick {
+  background-color: var(--dsw-alias-brand-primary);
+}
+
+/* 只在横屏显示：竖屏交给移动端布局，浮层会压住正文 */
+@media (orientation: portrait) {
+  .root {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root,
+  .label,
+  .tick {
+    transition: none;
+  }
 }

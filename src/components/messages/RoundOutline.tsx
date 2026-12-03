@@ -6,18 +6,21 @@ import type { Message } from '../../services/chat/types.js'
 import { revealMessage } from '../../services/chat/store.js'
 import styles from './RoundOutline.module.css'
 
-/** 摘要取提问开头这么多个字符，超出加省略号（一行放得下的量） */
-const SUMMARY_LENGTH = 13
-
-/** 鼠标从按钮移到面板要跨过一点空隙，留个短暂的宽限期，避免刚打开就闪掉 */
+/** 鼠标从短横线移到面板要跨过一点空隙，留个短暂的宽限期，避免刚展开就闪掉 */
 const CLOSE_DELAY_MS = 140
 
+/** 当前轮判定带：视口上方 12% 到下方 42% 之间的那条提问算「正在看」 */
+const ACTIVE_ROOT_MARGIN = '-12% 0px -58% 0px'
+
 /**
- * 对话内的轮次导航：只列出每一轮的用户提问，点一条跳到那一轮。
- * 当前轮按消息在视口里的位置判定，滚动时跟着变。
- * 桌面端鼠标移上去就展开，移开自动收起；点击按钮则固定展开（键盘与触屏入口），Esc 收起。
- * 每次展开都从第一条问题开始，不沿用上一次的滚动位置。
- * 移动端先不显示（屏幕窄，浮层会压住正文）。
+ * 对话内的轮次导航，一比一复刻 DeepSeek 官网的形态：
+ * - 收起时右侧是一列 8×2 的短横线，当前轮是同一元素放大 1.5 倍并变蓝；
+ * - 鼠标移上去整列展开，每行显示「摘要 + 短横线」，摘要单行省略，移开自动收起；
+ * - 点击某一行跳到那一轮。
+ * 展开时停到最新一轮；只在横屏显示（竖屏由移动端布局接管）。
+ *
+ * 尺寸取自官网实测：容器 240×300、圆角 16、右距 16；行 210×30、右对齐；
+ * 摘要 13px/20px、右侧留 12px；短横线 8×2、圆角 4px。
  */
 export const RoundOutline = ({
   sessionId,
@@ -28,14 +31,11 @@ export const RoundOutline = ({
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
-  /** 鼠标是否停在导航上（含面板）——临时展开 */
   const [hovered, setHovered] = useState(false)
-  /** 点击按钮固定的展开态：键盘与触屏用户靠它 */
-  const [pinned, setPinned] = useState(false)
   const [activeId, setActiveId] = useState<string | null>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const open = hovered || pinned
+  const open = hovered
 
   const rounds = useMemo(() => messages.filter((item) => item.role === 'user'), [messages])
 
@@ -46,9 +46,7 @@ export const RoundOutline = ({
         if (!oneLine) {
           return message.files.length > 0 ? t('roundOutlineAttachment') : '—'
         }
-        return oneLine.length > SUMMARY_LENGTH
-          ? `${oneLine.slice(0, SUMMARY_LENGTH)}…`
-          : oneLine
+        return oneLine
       }),
     [rounds, t]
   )
@@ -74,32 +72,41 @@ export const RoundOutline = ({
     []
   )
 
-  // 展开时从第一条开始：不把上一次读到一半的位置带过来。
+  // 初始与轮次增减时停到最新一轮
   useEffect(() => {
-    if (open && panelRef.current) {
-      panelRef.current.scrollTop = 0
-    }
-  }, [open])
-
-  // 展开状态下 Esc 收起（固定展开与悬停展开都适用）
-  useEffect(() => {
-    if (!open) {
+    const list = listRef.current
+    if (!list) {
       return
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        cancelClose()
-        setPinned(false)
-        setHovered(false)
-      }
+    list.scrollTop = list.scrollHeight
+  }, [rounds.length])
+
+  // 当前轮变化时把它滚进可见区（官网行为：只滚动到刚好可见，block: 'nearest'）。
+  // 正文往上翻时导航跟着上移，不会一直卡在最底部。
+  useEffect(() => {
+    if (!activeId) {
+      return
     }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [open])
+    const list = listRef.current
+    if (!list) {
+      return
+    }
+    const row = list.querySelector<HTMLElement>(`[data-round-outline-id="${activeId}"]`)
+    if (!row) {
+      return
+    }
+    const listRect = list.getBoundingClientRect()
+    const rowRect = row.getBoundingClientRect()
+    if (rowRect.top < listRect.top) {
+      list.scrollTop -= listRect.top - rowRect.top
+    } else if (rowRect.bottom > listRect.bottom) {
+      list.scrollTop += rowRect.bottom - listRect.bottom
+    }
+  }, [activeId])
 
   // 当前轮：取进入视口中部的那条用户消息
   useEffect(() => {
-    if (!open || typeof IntersectionObserver === 'undefined' || rounds.length === 0) {
+    if (typeof IntersectionObserver === 'undefined' || rounds.length === 0) {
       return
     }
     const nodes = rounds
@@ -116,11 +123,11 @@ export const RoundOutline = ({
           setActiveId(id)
         }
       },
-      { rootMargin: '-12% 0px -58% 0px', threshold: 0 }
+      { rootMargin: ACTIVE_ROOT_MARGIN, threshold: 0 }
     )
     nodes.forEach((node) => observer.observe(node))
     return () => observer.disconnect()
-  }, [open, rounds])
+  }, [rounds])
 
   if (isMobile || rounds.length < 2) {
     return null
@@ -129,57 +136,50 @@ export const RoundOutline = ({
   return (
     <div
       className={clsx(styles.root, open && styles.expanded)}
+      data-round-outline={open ? 'expanded' : 'collapsed'}
+      role="navigation"
+      aria-label={t('roundOutline')}
       onMouseEnter={() => {
         cancelClose()
         setHovered(true)
       }}
       onMouseLeave={scheduleClose}
+      // 键盘用户无法「悬停」：Tab 进列表时展开，焦点离开后收起
+      onFocus={() => {
+        cancelClose()
+        setHovered(true)
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setHovered(false)
+        }
+      }}
     >
-      <button
-        type="button"
-        className={styles.toggle}
-        aria-label={t('roundOutline')}
-        aria-expanded={open}
-        onClick={() => {
-          // 收起时把悬停态一起清掉：鼠标还停在按钮上，否则点了也关不掉。
-          if (pinned) {
-            cancelClose()
-            setHovered(false)
-          }
-          setPinned((value) => !value)
-        }}
-      >
-        <span />
-        <span />
-        <span />
-      </button>
-      {open ? (
-        // 面板自己也要算作「鼠标还在导航上」，否则从按钮移进面板的途中会先收起
-        <div
-          className={styles.panel}
-          ref={panelRef}
-          onMouseEnter={() => {
-            cancelClose()
-            setHovered(true)
-          }}
-        >
-          {rounds.map((message, index) => (
+      <div className={styles.list} ref={listRef} data-round-outline-list>
+        {rounds.map((message, index) => {
+          const active = activeId === message.id
+          return (
             <button
               key={message.id}
               type="button"
-              className={clsx(styles.item, activeId === message.id && styles.active)}
+              className={clsx(styles.row, active && styles.active)}
+              data-round-outline-item
+              data-round-outline-id={message.id}
               title={message.content.trim() || summaries[index]}
+              aria-current={active ? 'true' : undefined}
               onClick={() => {
                 revealMessage(sessionId, message.id)
                 setActiveId(message.id)
               }}
             >
               <span className={styles.label}>{summaries[index]}</span>
-              <span className={styles.bar} aria-hidden="true" />
+              <span className={styles.marker}>
+                <span className={styles.tick} data-round-outline-tick />
+              </span>
             </button>
-          ))}
-        </div>
-      ) : null}
+          )
+        })}
+      </div>
     </div>
   )
 }
