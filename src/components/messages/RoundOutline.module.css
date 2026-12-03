@@ -1,13 +1,11 @@
-/* 右侧轮次导航：收起时只有一个半透明的条纹按钮，展开后是浮层列表 */
+/* 右侧轮次导航：收起时只有一个半透明的条纹按钮，展开后是浮层列表。
+   贴靠视口上方而不是垂直居中：面板一展开就能看到第一条问题，也不会盖住正文中间那一段。
+   面板绝对定位在按钮左侧：按钮位置不随展开变化，鼠标停在原处不会突然落空。 */
 .root {
   position: fixed;
-  top: 50%;
+  top: 12vh;
   right: 14px;
   z-index: 20;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  transform: translateY(-50%);
 }
 
 .toggle {
@@ -46,11 +44,14 @@
 }
 
 .panel {
+  position: absolute;
+  top: 0;
+  right: 36px;
   display: flex;
   flex-direction: column;
   gap: 2px;
   width: 208px;
-  max-height: 58vh;
+  max-height: min(72vh, 720px);
   padding: 6px;
   overflow-y: auto;
   border-radius: 16px;
