@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { brandLogo, brandName, useBrand } from '../../app/brand.js'
 import { useTranslate } from '../../i18n/index.js'
 import {
@@ -23,7 +23,9 @@ import { SessionItem } from './SessionItem.js'
 import styles from './Sider.module.css'
 
 /** 展开的侧边栏：名称与收起按钮、开启新对话、按时间分组的会话列表、底部设置；移动端放在抽屉里，收起按钮关闭抽屉 */
-export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
+// memo：App 在流式时每帧重渲染，侧边栏的 props（mobile）基本不变，
+// 没有 memo 的话每次都要重新遍历全部会话分组，长会话列表下开销可观。
+export const Sider = memo(function Sider({ mobile = false }: { mobile?: boolean }) {
   const t = useTranslate()
   const brand = useBrand()
   const sessions = useChatStore((state) => state.sessions)
@@ -160,7 +162,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       ) : null}
     </div>
   )
-}
+})
 
 /** 移动端抽屉：浮在页面上方，点空白区域关闭。 */
 export const MobileSider = () => {
