@@ -13,6 +13,15 @@ import { RoundOutline } from './RoundOutline.js'
 import { ScrollToBottomContext } from './scrollContext.js'
 import { UserMessage } from './UserMessage.js'
 import type { Message } from '../../services/chat/types.js'
+import {
+  expandWindowTo,
+  expandWindowUp,
+  getRememberedHeight,
+  pickTailWindow,
+  rememberHeight,
+  splitRounds,
+} from './messageWindow.js'
+import styles from './MessageList.module.css'
 
 /**
  * 会话共用可重试的附件上传失败入口，覆盖当前提问与历史消息中的附件。
@@ -28,11 +37,14 @@ const getUploadRetryId = (messages: Message[], streaming: boolean) => {
     ? last.id
     : null
 }
-import styles from './MessageList.module.css'
 
 /** 距底部小于该值时视为在底部，流式内容增长时跟随 */
 const STICKY_THRESHOLD = 40
+/** 距顶部小于该值时预取上一页：不要等滑到顶才加载，否则会「停住 → 跳一下」 */
+const PREFETCH_SCREENS = 1.5
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
+/** scrollend 不支持时的兜底防抖：惯性滚动期间不连续加载多页 */
+const LOAD_SETTLE_MS = 120
 
 export const MessageList = ({
   session,
@@ -49,7 +61,14 @@ export const MessageList = ({
   const stickyRef = useRef(true)
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
-  const messages = getVisibleMessages(session)
+  /** 插入历史前的 scrollHeight，用于 useLayoutEffect 里做锚点补偿 */
+  const anchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
+  /** 加载锁：同时只允许一页在飞；settle 后才允许下一页 */
+  const loadingRef = useRef(false)
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // 派生数据缓存：流式时 messages 每帧新引用，这里只在会话结构变化时重算
+  const messages = useMemo(() => getVisibleMessages(session), [session])
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
   )
@@ -60,6 +79,32 @@ export const MessageList = ({
   if (versions !== previousVersions) {
     setPreviousVersions(versions)
   }
+
+  const rounds = useMemo(
+    () => splitRounds(messages, getRememberedHeight),
+    [messages]
+  )
+  const [windowRange, setWindowRange] = useState(() => pickTailWindow(rounds))
+  // 会话切换或轮次结构变化时重置到「最近 N 轮」
+  const roundsKey = `${session.id}|${rounds.length}|${rounds[0]?.id ?? ''}`
+  const roundsKeyRef = useRef<string | null>(null)
+  if (roundsKeyRef.current !== roundsKey) {
+    roundsKeyRef.current = roundsKey
+    const tail = pickTailWindow(rounds)
+    if (tail.start !== windowRange.start || tail.end !== windowRange.end) {
+      setWindowRange(tail)
+    }
+  }
+
+  const startIndex = rounds[windowRange.start]?.start ?? 0
+  const endIndex = rounds[windowRange.end - 1]?.end ?? messages.length - 1
+  const visibleMessages = useMemo(
+    () => (windowRange.start === 0 && windowRange.end === rounds.length
+      ? messages
+      : messages.slice(startIndex, endIndex + 1)),
+    [messages, startIndex, endIndex, windowRange.start, windowRange.end, rounds.length]
+  )
+
   const lastMessageId = messages.at(-1)?.id
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current
@@ -69,21 +114,70 @@ export const MessageList = ({
     }
   }, [])
 
+  /**
+   * 统一跳转入口：目标不在窗口内先扩窗，渲染完成后再滚动。
+   * 搜索命中、分支切换、轮次索引三处都走这里，避免虚拟化后 querySelector 找不到节点。
+   */
+  const ensureLoaded = useCallback(
+    (messageId: string) => {
+      const targetRound = rounds.find((round) =>
+        messages.slice(round.start, round.end + 1).some((message) => message.id === messageId)
+      )
+      if (!targetRound) {
+        return
+      }
+      const next = expandWindowTo(rounds, windowRange, targetRound.id)
+      if (next.start !== windowRange.start || next.end !== windowRange.end) {
+        anchorRef.current = {
+          scrollHeight: scrollRef.current?.scrollHeight ?? 0,
+          scrollTop: scrollRef.current?.scrollTop ?? 0,
+        }
+        setWindowRange({ start: next.start, end: next.end })
+      }
+    },
+    [rounds, messages, windowRange]
+  )
+
+  const revealById = useCallback(
+    (messageId: string) => {
+      ensureLoaded(messageId)
+      useChatStore.setState({ pendingMessageId: messageId })
+    },
+    [ensureLoaded]
+  )
+
   // 搜索结果跳转：等目标消息渲染出来后滚动到它，然后清掉标记
   const pendingMessageId = useChatStore((state) => state.pendingMessageId)
   useEffect(() => {
     if (!pendingMessageId) {
       return
     }
+    // 先确保目标在窗口内；扩窗后本轮渲染完成会再进一次这个 effect
+    ensureLoaded(pendingMessageId)
     const node = contentRef.current?.querySelector(`[data-message-id="${pendingMessageId}"]`)
     if (node) {
       node.scrollIntoView({ block: 'center' })
+      stickyRef.current = false
       useChatStore.setState({ pendingMessageId: null })
-    } else if (messages.length > 0) {
-      // 会话已渲染但没有这条消息（不在当前分支上），放弃定位，避免标记一直挂着
+    } else if (windowRange.end === rounds.length && visibleMessages.length > 0) {
+      // 已扩到最新一页仍找不到（不在当前分支上），放弃定位，避免标记一直挂着
       useChatStore.setState({ pendingMessageId: null })
     }
-  }, [pendingMessageId, messages.length])
+  }, [pendingMessageId, ensureLoaded, windowRange.end, rounds.length, visibleMessages.length])
+
+  // 插入历史后的锚点补偿：把新增高度加回 scrollTop，视口不跳
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current
+    const el = scrollRef.current
+    if (anchor && el) {
+      const delta = el.scrollHeight - anchor.scrollHeight
+      if (delta !== 0) {
+        el.scrollTop = anchor.scrollTop + delta
+        scrollTopRef.current = el.scrollTop
+      }
+      anchorRef.current = null
+    }
+  }, [windowRange])
 
   // 内容、键盘和输入框高度变化时，继续遵循当前跟随状态。
   useLayoutEffect(() => {
@@ -97,6 +191,27 @@ export const MessageList = ({
     observer.observe(scroll)
     return () => observer.disconnect()
   }, [isMobile, scrollToBottom])
+
+  // 记录已渲染消息的真实高度：下次算窗口时用它替代估算值，
+  // 避免估算偏差让窗口过小（渲染不足）或过大（超出高度上限）。
+  useLayoutEffect(() => {
+    const content = contentRef.current
+    if (!content) {
+      return
+    }
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const node = entry.target as HTMLElement
+        const id = node.dataset.messageId
+        if (id) {
+          rememberHeight(id, entry.contentRect.height)
+        }
+      }
+    })
+    const nodes = content.querySelectorAll<HTMLElement>('[data-message-id]')
+    nodes.forEach((node) => observer.observe(node))
+    return () => observer.disconnect()
+  }, [visibleMessages])
 
   // 切换版本后将选择器留在原位置，避免回答长短变化导致操作区跳出视口。
   useLayoutEffect(() => {
@@ -137,41 +252,89 @@ export const MessageList = ({
     if (!el) {
       return
     }
+    // 桌面端 scrollRef 指向 .container（不滚动），真正的滚动元素是内容节点的父级 .scroll；
+    // 移动端两者是同一个。这里统一取「内容节点的可滚动父级」，避免预取逻辑挂在不滚动的元素上。
+    const content = contentRef.current
+    let scroller: HTMLElement | null = content?.parentElement ?? null
+    while (scroller && scroller !== document.body) {
+      const style = getComputedStyle(scroller)
+      if (/auto|scroll/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight) {
+        break
+      }
+      scroller = scroller.parentElement
+    }
+    const target = scroller && scroller !== document.body ? scroller : el
+
     if (stickyRef.current) {
       scrollToBottom()
     } else {
       el.scrollTop = scrollTopRef.current
     }
     const onScroll = () => {
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
+      const nearBottom = target.scrollHeight - target.scrollTop - target.clientHeight < STICKY_THRESHOLD
       // 仅在用户向上滚动时停止跟随底部，布局或内容增高时保持跟随状态。
       if (nearBottom) {
         stickyRef.current = true
-      } else if (el.scrollTop < scrollTopRef.current) {
+      } else if (target.scrollTop < scrollTopRef.current) {
         stickyRef.current = false
       }
-      scrollTopRef.current = el.scrollTop
-    }
-    el.addEventListener('scroll', onScroll, { passive: true })
-    return () => el.removeEventListener('scroll', onScroll)
-  }, [isMobile, scrollToBottom])
+      scrollTopRef.current = target.scrollTop
 
-  const lastIndex = messages.length - 1
+      // 距顶不足 PREFETCH_SCREENS 屏时预取上一页。
+      // 加载锁：settle 之前不再触发，避免惯性滚动一次加载多页。
+      if (
+        target.scrollTop < target.clientHeight * PREFETCH_SCREENS &&
+        !loadingRef.current &&
+        windowRange.start > 0
+      ) {
+        loadingRef.current = true
+        const next = expandWindowUp(rounds, windowRange)
+        if (next.start !== windowRange.start) {
+          anchorRef.current = { scrollHeight: target.scrollHeight, scrollTop: target.scrollTop }
+          setWindowRange({ start: next.start, end: next.end })
+        }
+        if (settleTimer.current !== null) {
+          clearTimeout(settleTimer.current)
+        }
+        settleTimer.current = setTimeout(() => {
+          loadingRef.current = false
+          // 一页加载完仍在顶部附近就继续取下一页：用户停在顶部时应该一路补齐，
+          // 而不是要他反复来回滚才一页一页地出。
+          if (target.scrollTop < target.clientHeight * PREFETCH_SCREENS) {
+            onScroll()
+          }
+        }, LOAD_SETTLE_MS)
+      }
+    }
+    target.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      target.removeEventListener('scroll', onScroll)
+      if (settleTimer.current !== null) {
+        clearTimeout(settleTimer.current)
+      }
+    }
+  }, [isMobile, scrollToBottom, rounds, windowRange])
+
+  const lastIndex = visibleMessages.length - 1
   const uploadRetryId = getUploadRetryId(messages, streaming)
   return (
     <ScrollToBottomContext.Provider value={scrollToBottom}>
       <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
           <div ref={contentRef} className={styles.column}>
-            {messages.map((message, index) =>
-              message.role === 'user' ? (
+            {visibleMessages.map((message, index) => {
+              // isFirst/isLast 按「整段可见消息」算，但只有真正处于首尾时才特殊处理，
+              // 窗口化后中间段不应显示「首条」的额外间距。
+              const isFirst = startIndex === 0 && index === 0
+              const isLast = index === lastIndex || index === lastIndex - 1
+              return message.role === 'user' ? (
                 <UserMessage
                   key={message.id}
                   sessionId={session.id}
                   message={message}
                   retryUploadId={uploadRetryId}
-                  isFirst={index === 0}
-                  isLast={index === lastIndex || index === lastIndex - 1}
+                  isFirst={isFirst}
+                  isLast={isLast}
                   busy={streaming}
                   versions={versions.get(message.id) ?? EMPTY_VERSIONS}
                   onSelectVersion={selectVersion}
@@ -181,18 +344,22 @@ export const MessageList = ({
                   key={message.id}
                   sessionId={session.id}
                   message={message}
-                  isLast={index === lastIndex}
-                  streaming={streaming && index === lastIndex}
+                  isLast={isLast}
+                  streaming={streaming && index === lastIndex && endIndex === messages.length - 1}
                   busy={streaming}
                   versions={versions.get(message.id) ?? EMPTY_VERSIONS}
                   onSelectVersion={selectVersion}
                 />
               )
-            )}
+            })}
           </div>
         </div>
         {footer}
-        <RoundOutline sessionId={session.id} messages={messages} />
+        <RoundOutline
+          sessionId={session.id}
+          messages={messages}
+          onRevealRound={revealById}
+        />
       </div>
     </ScrollToBottomContext.Provider>
   )
