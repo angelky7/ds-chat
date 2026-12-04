@@ -37,10 +37,21 @@ const MEASURE_CACHE_LIMIT = 4000
 
 /** 实测高度缓存：渲染过的消息把真实高度写回来，下次算窗口更准 */
 const measuredHeights = new Map<string, number>()
+/** 已测量高度的累加与计数，用来算平均值 */
+let measuredSum = 0
+let measuredCount = 0
 
 export const rememberHeight = (messageId: string, height: number) => {
   if (!Number.isFinite(height) || height <= 0) {
     return
+  }
+  const previous = measuredHeights.get(messageId)
+  if (previous !== undefined) {
+    // 更新已有测量：先扣掉旧值再加新值，保持平均准确
+    measuredSum += height - previous
+  } else {
+    measuredSum += height
+    measuredCount += 1
   }
   measuredHeights.set(messageId, height)
   if (measuredHeights.size > MEASURE_CACHE_LIMIT) {
@@ -51,6 +62,11 @@ export const rememberHeight = (messageId: string, height: number) => {
       if (next.done) {
         break
       }
+      const evicted = measuredHeights.get(next.value)
+      if (evicted !== undefined) {
+        measuredSum -= evicted
+        measuredCount -= 1
+      }
       measuredHeights.delete(next.value)
     }
   }
@@ -58,7 +74,14 @@ export const rememberHeight = (messageId: string, height: number) => {
 
 export const getRememberedHeight = (messageId: string) => measuredHeights.get(messageId)
 
-export const clearMeasuredHeights = () => measuredHeights.clear()
+/** 已测量消息的平均高度：用来给「还没测量过」的消息做估算，比固定常数准得多 */
+export const getAverageMeasurement = () => (measuredCount > 0 ? measuredSum / measuredCount : undefined)
+
+export const clearMeasuredHeights = () => {
+  measuredHeights.clear()
+  measuredSum = 0
+  measuredCount = 0
+}
 
 /** 一「轮」：一条提问及其后续回答（含分支选择后的可见回答） */
 export type Round = {

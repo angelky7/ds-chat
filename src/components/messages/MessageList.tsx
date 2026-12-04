@@ -14,12 +14,10 @@ import { ScrollToBottomContext } from './scrollContext.js'
 import { UserMessage } from './UserMessage.js'
 import type { Message } from '../../services/chat/types.js'
 import {
-  expandWindowTo,
+  getAverageMeasurement,
   getRememberedHeight,
-  pickTailWindow,
   rememberHeight,
   splitRounds,
-  windowAroundViewport,
 } from './messageWindow.js'
 import styles from './MessageList.module.css'
 
@@ -40,12 +38,48 @@ const getUploadRetryId = (messages: Message[], streaming: boolean) => {
 
 /** 距底部小于该值时视为在底部，流式内容增长时跟随 */
 const STICKY_THRESHOLD = 40
-/** 距顶部小于该值时预取上一页：不要等滑到顶才加载，否则会「停住 → 跳一下」 */
-const PREFETCH_SCREENS = 1.5
+/** 视口上方多渲染的轮数 */
+const WINDOW_ABOVE = 15
+/** 视口下方多渲染的轮数 */
+const WINDOW_BELOW = 30
+/** 首次打开只渲染最近这么多轮，挂载更快 */
+const INITIAL_TAIL = 8
+/** 窗口内可视轮次离边界小于这个值时重新取窗 */
+const RECENTER_MARGIN = 3
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
-/** scrollend 不支持时的兜底防抖：惯性滚动期间不连续加载多页 */
-const LOAD_SETTLE_MS = 120
 
+/** 首次/切换会话时的尾窗 */
+const tailRange = (count: number) =>
+  count <= INITIAL_TAIL ? { start: 0, end: count } : { start: count - INITIAL_TAIL, end: count }
+
+/** 二分：返回满足 offsets[i] <= y 的最大 i（offsets 长度 = 轮数 + 1，末项是总高） */
+const indexAtOffset = (offsets: number[], y: number) => {
+  let lo = 0
+  let hi = offsets.length - 2
+  if (hi < 0) {
+    return 0
+  }
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (offsets[mid] <= y) {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  return lo
+}
+
+/**
+ * 消息列表。
+ *
+ * 长会话靠「上占位 + 渲染窗口 + 下占位」虚拟化：
+ * 总高度恒等于整个会话的估算高度（轮数 × 每轮高度），
+ * 未渲染的部分用上下两个空块撑住。这样
+ * 1. 滚动条长度与位置始终代表整个会话，拖动不会因为加载而跳动；
+ * 2. 拖动到任意位置都能按比例映射到对应轮次，不需要「一页一页加载」；
+ * 3. 无需锚点补偿与加载锁，滚动位置天然就是内容位置。
+ */
 export const MessageList = ({
   session,
   streaming,
@@ -61,11 +95,9 @@ export const MessageList = ({
   const stickyRef = useRef(true)
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
-  /** 插入历史前的锚点：记「视口顶部那条轮次」的 id 与它的屏幕位置，插入后按它校正 */
-  const anchorRef = useRef<{ id: string; top: number } | null>(null)
-  /** 加载锁：同时只允许一页在飞；settle 后才允许下一页 */
-  const loadingRef = useRef(false)
-  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** 需要滚动过去的目标（搜索命中 / 索引跳转），range 更新后消费 */
+  const targetRef = useRef<{ messageId: string; block: ScrollLogicalPosition } | null>(null)
+  const frameRef = useRef<number | null>(null)
 
   // 派生数据缓存：流式时 messages 每帧新引用，这里只在会话结构变化时重算
   const messages = useMemo(() => getVisibleMessages(session), [session])
@@ -80,35 +112,58 @@ export const MessageList = ({
     setPreviousVersions(versions)
   }
 
-  const rounds = useMemo(
-    () => splitRounds(messages, getRememberedHeight),
-    [messages]
-  )
-  const [windowRange, setWindowRange] = useState(() => pickTailWindow(rounds))
-  // 滚动监听器只绑一次，需要时从 ref 读最新的轮次与窗口
-  const roundsRef = useRef(rounds)
-  roundsRef.current = rounds
-  const windowRangeRef = useRef(windowRange)
-  windowRangeRef.current = windowRange
-  // 会话切换或轮次结构变化时重置到「最近 N 轮」
+  // 校准：用实测均值给「还没测过的消息」估算，比固定常数准得多。
+  // 测量值攒够一批才重算一次（见下方 ResizeObserver），避免每测一条就重排。
+  const [measureTick, setMeasureTick] = useState(0)
+  const measureTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const rounds = useMemo(() => {
+    // measureTick 只用来让缓存失效（测量更新后要按新均值重算），不参与计算
+    void measureTick
+    const average = getAverageMeasurement()
+    return splitRounds(messages, (id) => getRememberedHeight(id) ?? average)
+  }, [messages, measureTick])
+
+  // 每轮的起始偏移与总高度。只在轮次结构变化时重算：
+  // 实测高度只用于「下次打开」，不参与当前会话的总高度，
+  // 否则测量一更新总高就变，滚动条又会跳。
+  const { offsets, totalHeight } = useMemo(() => {
+    const offs = new Array<number>(rounds.length + 1)
+    let acc = 0
+    for (let i = 0; i < rounds.length; i++) {
+      offs[i] = acc
+      acc += rounds[i].height
+    }
+    offs[rounds.length] = acc
+    return { offsets: offs, totalHeight: acc }
+  }, [rounds])
+
+  const [range, setRange] = useState(() => tailRange(rounds.length))
+  const rangeRef = useRef(range)
+  rangeRef.current = range
+
+  // 会话切换或轮次结构变化时重置到尾窗
   const roundsKey = `${session.id}|${rounds.length}|${rounds[0]?.id ?? ''}`
   const roundsKeyRef = useRef<string | null>(null)
   if (roundsKeyRef.current !== roundsKey) {
     roundsKeyRef.current = roundsKey
-    const tail = pickTailWindow(rounds)
-    if (tail.start !== windowRange.start || tail.end !== windowRange.end) {
-      setWindowRange(tail)
+    const tail = tailRange(rounds.length)
+    if (tail.start !== range.start || tail.end !== range.end) {
+      setRange(tail)
     }
   }
 
-  const startIndex = rounds[windowRange.start]?.start ?? 0
-  const endIndex = rounds[windowRange.end - 1]?.end ?? messages.length - 1
+  const startMessage = rounds[range.start]?.start ?? 0
+  const endMessage = range.end > 0 ? rounds[range.end - 1].end : -1
   const visibleMessages = useMemo(
-    () => (windowRange.start === 0 && windowRange.end === rounds.length
-      ? messages
-      : messages.slice(startIndex, endIndex + 1)),
-    [messages, startIndex, endIndex, windowRange.start, windowRange.end, rounds.length]
+    () =>
+      range.start === 0 && range.end === rounds.length
+        ? messages
+        : messages.slice(startMessage, endMessage + 1),
+    [messages, startMessage, endMessage, range.start, range.end, rounds.length]
   )
+
+  const topSpacer = offsets[range.start] ?? 0
+  const bottomSpacer = Math.max(0, totalHeight - (offsets[range.end] ?? totalHeight))
 
   const lastMessageId = messages.at(-1)?.id
   const scrollToBottom = useCallback(() => {
@@ -119,76 +174,89 @@ export const MessageList = ({
     }
   }, [])
 
-  /**
-   * 统一跳转入口：目标不在窗口内先扩窗，渲染完成后再滚动。
-   * 搜索命中、分支切换、轮次索引三处都走这里，避免虚拟化后 querySelector 找不到节点。
-   */
-  const ensureLoaded = useCallback(
-    (messageId: string) => {
-      const targetRound = rounds.find((round) =>
-        messages.slice(round.start, round.end + 1).some((message) => message.id === messageId)
-      )
-      if (!targetRound) {
-        return
-      }
-      const next = expandWindowTo(rounds, windowRange, targetRound.id)
-      if (next.start !== windowRange.start || next.end !== windowRange.end) {
-        // 跳转场景不做锚点补偿：随后会 scrollIntoView 到目标，
-        // 两者同时介入会互相拉扯，导致落点不稳。
-        anchorRef.current = null
-        setWindowRange({ start: next.start, end: next.end })
-      }
+  /** 把窗口挪到以指定轮次为中心 */
+  const centerRangeOn = useCallback(
+    (roundIndex: number) => {
+      const count = rounds.length
+      const start = Math.max(0, roundIndex - WINDOW_ABOVE)
+      const end = Math.min(count, roundIndex + WINDOW_BELOW + 1)
+      return { start, end }
     },
-    [rounds, messages, windowRange]
+    [rounds.length]
   )
 
+  /** 找到消息所在的轮次下标 */
+  const roundIndexOfMessage = useCallback(
+    (messageId: string) => {
+      for (let i = 0; i < rounds.length; i++) {
+        const round = rounds[i]
+        for (let m = round.start; m <= round.end; m++) {
+          if (messages[m]?.id === messageId) {
+            return i
+          }
+        }
+      }
+      return -1
+    },
+    [rounds, messages]
+  )
+
+  /** 轮次导航点击：把目标轮渲染出来，渲染后再滚动 */
   const revealById = useCallback(
     (messageId: string) => {
-      ensureLoaded(messageId)
-      useChatStore.setState({ pendingMessageId: messageId })
+      const index = roundIndexOfMessage(messageId)
+      if (index < 0) {
+        return
+      }
+      targetRef.current = { messageId, block: 'center' }
+      const next = centerRangeOn(index)
+      setRange(next)
+      stickyRef.current = false
+      closeSearchPanel()
     },
-    [ensureLoaded]
+    [roundIndexOfMessage, centerRangeOn]
   )
 
-  // 搜索结果跳转：等目标消息渲染出来后滚动到它，然后清掉标记
+  // 搜索结果跳转：先让目标轮进入窗口，渲染完成后再滚动
   const pendingMessageId = useChatStore((state) => state.pendingMessageId)
   useEffect(() => {
     if (!pendingMessageId) {
       return
     }
-    // 先确保目标在窗口内；扩窗后本轮渲染完成会再进一次这个 effect
-    ensureLoaded(pendingMessageId)
-    const node = contentRef.current?.querySelector(`[data-message-id="${pendingMessageId}"]`)
-    if (node) {
-      node.scrollIntoView({ block: 'center' })
-      stickyRef.current = false
-      useChatStore.setState({ pendingMessageId: null })
-    } else if (windowRange.end === rounds.length && visibleMessages.length > 0) {
-      // 已扩到最新一页仍找不到（不在当前分支上），放弃定位，避免标记一直挂着
-      useChatStore.setState({ pendingMessageId: null })
-    }
-  }, [pendingMessageId, ensureLoaded, windowRange.end, rounds.length, visibleMessages.length])
-
-  // 插入历史后的锚点补偿：按「视口顶部那条轮次」的屏幕位置校正 scrollTop。
-  // 不用 scrollHeight 差值，因为窗口化会同时「上面插入、下面卸载」，
-  // 差值可能是负数，按它算会让视口跳错位置。
-  useLayoutEffect(() => {
-    const anchor = anchorRef.current
-    const el = scrollRef.current
-    if (!anchor || !el) {
+    const index = roundIndexOfMessage(pendingMessageId)
+    if (index < 0) {
+      if (rounds.length > 0) {
+        // 不在当前分支上，放弃定位，避免标记一直挂着
+        useChatStore.setState({ pendingMessageId: null })
+      }
       return
     }
-    anchorRef.current = null
-    const node = document.querySelector(`[data-message-id="${anchor.id}"]`)
+    targetRef.current = { messageId: pendingMessageId, block: 'center' }
+    stickyRef.current = false
+    const next = centerRangeOn(index)
+    setRange(next)
+    useChatStore.setState({ pendingMessageId: null })
+  }, [pendingMessageId, roundIndexOfMessage, centerRangeOn, rounds.length])
+
+  // 目标轮渲染出来后滚过去
+  useLayoutEffect(() => {
+    const target = targetRef.current
+    if (!target) {
+      return
+    }
+    const node = contentRef.current?.querySelector(
+      `[data-message-id="${CSS.escape(target.messageId)}"]`
+    )
     if (!node) {
       return
     }
-    const delta = node.getBoundingClientRect().top - anchor.top
-    if (delta !== 0) {
-      el.scrollTop += delta
+    targetRef.current = null
+    node.scrollIntoView({ block: target.block })
+    const el = scrollRef.current
+    if (el) {
       scrollTopRef.current = el.scrollTop
     }
-  }, [windowRange])
+  }, [range, visibleMessages])
 
   // 内容、键盘和输入框高度变化时，继续遵循当前跟随状态。
   useLayoutEffect(() => {
@@ -203,25 +271,40 @@ export const MessageList = ({
     return () => observer.disconnect()
   }, [isMobile, scrollToBottom])
 
-  // 记录已渲染消息的真实高度：下次算窗口时用它替代估算值，
-  // 避免估算偏差让窗口过小（渲染不足）或过大（超出高度上限）。
+  // 记录已渲染消息的真实高度：既用于下次打开，也用于校准本次的估算值。
   useLayoutEffect(() => {
     const content = contentRef.current
     if (!content) {
       return
     }
+    let dirty = false
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const node = entry.target as HTMLElement
         const id = node.dataset.messageId
         if (id) {
           rememberHeight(id, entry.contentRect.height)
+          dirty = true
         }
+      }
+      // 攒 300ms 再统一重算，避免每测一条就重排一次
+      if (dirty && measureTimer.current === null) {
+        measureTimer.current = setTimeout(() => {
+          measureTimer.current = null
+          dirty = false
+          setMeasureTick((value) => value + 1)
+        }, 300)
       }
     })
     const nodes = content.querySelectorAll<HTMLElement>('[data-message-id]')
     nodes.forEach((node) => observer.observe(node))
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      if (measureTimer.current !== null) {
+        clearTimeout(measureTimer.current)
+        measureTimer.current = null
+      }
+    }
   }, [visibleMessages])
 
   // 切换版本后将选择器留在原位置，避免回答长短变化导致操作区跳出视口。
@@ -257,18 +340,13 @@ export const MessageList = ({
     [session.id, streaming]
   )
 
-  // 跨移动端断点时切换滚动层，并保持输入框及当前阅读位置。
-  // 注意：这个 effect 只绑定一次（只依赖 isMobile / 会话切换），
-  // 窗口与轮次通过 ref 读取最新值。之前把 windowRange 放进依赖里，
-  // 每加载一页就重跑 effect，cleanup 清掉 settle 定时器，
-  // 导致 loadingRef 永远停在 true —— 表现就是「加载一页后彻底不再加载」。
+  // 滚动：维护跟随状态 + 按视口位置重新取窗（按帧合并，滚动时不连续 setState）
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) {
       return
     }
-    // 桌面端 scrollRef 指向 .container（不滚动），真正的滚动元素是内容节点的父级 .scroll；
-    // 移动端两者是同一个。这里统一取「内容节点的可滚动父级」，避免预取逻辑挂在不滚动的元素上。
+    // 桌面端 scrollRef 指向 .container，移动端指向 .scroll，两者都是可滚动元素本身
     const content = contentRef.current
     let scroller: HTMLElement | null = content?.parentElement ?? null
     while (scroller && scroller !== document.body) {
@@ -280,110 +358,51 @@ export const MessageList = ({
     }
     const target = scroller && scroller !== document.body ? scroller : el
 
-    if (stickyRef.current) {
-      scrollToBottom()
-    } else {
-      el.scrollTop = scrollTopRef.current
-    }
-
-    const tryLoadOlder = (): boolean => {
-      const range = windowRangeRef.current
-      const roundList = roundsRef.current
-      if (!range || range.start <= 0 || loadingRef.current) {
-        return false
+    const updateRange = () => {
+      const current = rangeRef.current
+      const count = rounds.length
+      if (count === 0) {
+        return
       }
-      // 先按 DOM 量出「视口现在看到哪几轮」
-      const viewportTop = target.getBoundingClientRect().top
-      const viewportBottom = viewportTop + target.clientHeight
-      let topIndex = -1
-      let bottomIndex = -1
-      for (let i = range.start; i < range.end; i++) {
-        const node = document.querySelector(`[data-message-id="${roundList[i]?.id}"]`)
-        if (!node) {
-          continue
-        }
-        const rect = node.getBoundingClientRect()
-        if (topIndex < 0 && rect.bottom > viewportTop) {
-          topIndex = i
-        }
-        if (rect.top < viewportBottom) {
-          bottomIndex = i
-        }
+      const topIndex = Math.min(count - 1, indexAtOffset(offsets, target.scrollTop))
+      // 视口顶部仍在窗口中间区域就不动，避免每帧都 setState
+      if (
+        topIndex >= current.start + RECENTER_MARGIN &&
+        topIndex <= current.end - 1 - RECENTER_MARGIN
+      ) {
+        return
       }
-      if (topIndex < 0) {
-        return false
+      const next = centerRangeOn(topIndex)
+      if (next.start !== current.start || next.end !== current.end) {
+        setRange(next)
       }
-      // 以视口为基准重算窗口：上方补一页、下方留一段，其余按高度上限从底部开始裁。
-      const next = windowAroundViewport(roundList, topIndex, bottomIndex)
-      if (next.start >= range.start) {
-        return false
-      }
-      const anchorRound = roundList[range.start]
-      const anchorNode = anchorRound
-        ? document.querySelector(`[data-message-id="${anchorRound.id}"]`)
-        : null
-      if (anchorNode) {
-        anchorRef.current = {
-          id: anchorRound.id,
-          top: anchorNode.getBoundingClientRect().top,
-        }
-      }
-      loadingRef.current = true
-      windowRangeRef.current = { start: next.start, end: next.end }
-      setWindowRange({ start: next.start, end: next.end })
-      return true
     }
 
     const onScroll = () => {
       const nearBottom = target.scrollHeight - target.scrollTop - target.clientHeight < STICKY_THRESHOLD
-      // 仅在用户向上滚动时停止跟随底部，布局或内容增高时保持跟随状态。
       if (nearBottom) {
         stickyRef.current = true
       } else if (target.scrollTop < scrollTopRef.current) {
         stickyRef.current = false
       }
       scrollTopRef.current = target.scrollTop
-
-      // 距顶不足 PREFETCH_SCREENS 屏时预取上一页。
-      // settle 之前不再触发，避免惯性滚动一次加载多页。
-      if (target.scrollTop < target.clientHeight * PREFETCH_SCREENS) {
-        tryLoadOlder()
+      if (frameRef.current === null) {
+        frameRef.current = requestAnimationFrame(() => {
+          frameRef.current = null
+          updateRange()
+        })
       }
     }
 
-    // settle 之后解锁，并继续补齐：用户停在顶部时应该一路加载到最早，
-    // 而不是要他反复来回滚才一页一页地出。
-    const settle = () => {
-      if (settleTimer.current !== null) {
-        clearTimeout(settleTimer.current)
-      }
-      settleTimer.current = setTimeout(() => {
-        settleTimer.current = null
-        loadingRef.current = false
-        if (target.scrollTop < target.clientHeight * PREFETCH_SCREENS && tryLoadOlder()) {
-          settle()
-        }
-      }, LOAD_SETTLE_MS)
-    }
-
-    const onScrollWithSettle = () => {
-      onScroll()
-      if (loadingRef.current) {
-        settle()
-      }
-    }
-
-    target.addEventListener('scroll', onScrollWithSettle, { passive: true })
+    target.addEventListener('scroll', onScroll, { passive: true })
     return () => {
-      target.removeEventListener('scroll', onScrollWithSettle)
-      if (settleTimer.current !== null) {
-        clearTimeout(settleTimer.current)
-        settleTimer.current = null
+      target.removeEventListener('scroll', onScroll)
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current)
+        frameRef.current = null
       }
-      // 卸载时必须解锁，否则重新挂载后会被上一轮的锁卡住
-      loadingRef.current = false
     }
-  }, [isMobile, scrollToBottom, session.id])
+  }, [isMobile, scrollToBottom, rounds, offsets, centerRangeOn])
 
   const lastIndex = visibleMessages.length - 1
   const uploadRetryId = getUploadRetryId(messages, streaming)
@@ -392,10 +411,9 @@ export const MessageList = ({
       <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
           <div ref={contentRef} className={styles.column}>
+            {topSpacer > 0 ? <div style={{ height: topSpacer, flex: 'none' }} aria-hidden="true" /> : null}
             {visibleMessages.map((message, index) => {
-              // isFirst/isLast 按「整段可见消息」算，但只有真正处于首尾时才特殊处理，
-              // 窗口化后中间段不应显示「首条」的额外间距。
-              const isFirst = startIndex === 0 && index === 0
+              const isFirst = startMessage === 0 && index === 0
               const isLast = index === lastIndex || index === lastIndex - 1
               return message.role === 'user' ? (
                 <UserMessage
@@ -415,13 +433,14 @@ export const MessageList = ({
                   sessionId={session.id}
                   message={message}
                   isLast={isLast}
-                  streaming={streaming && index === lastIndex && endIndex === messages.length - 1}
+                  streaming={streaming && index === lastIndex && endMessage === messages.length - 1}
                   busy={streaming}
                   versions={versions.get(message.id) ?? EMPTY_VERSIONS}
                   onSelectVersion={selectVersion}
                 />
               )
             })}
+            {bottomSpacer > 0 ? <div style={{ height: bottomSpacer, flex: 'none' }} aria-hidden="true" /> : null}
           </div>
         </div>
         {footer}
