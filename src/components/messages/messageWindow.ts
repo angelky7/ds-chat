@@ -125,8 +125,8 @@ export const pickTailWindow = (
 
 /**
  * 把窗口向上扩一页：从当前 start 再往前取同样多的轮次。
- * 用 MAX_LOADED_HEIGHT（而不是初始窗口的 MAX_WINDOW_HEIGHT）作上限，
- * 否则初始窗口装满后一页都扩不动。
+ * 上限给到 MAX_LOADED_HEIGHT（约 30 屏）。到顶后由调用方配合 trimWindowBottom 卸载底部，
+ * 这样用户能一路滚到最早一轮，而不是被高度上限卡死在半路。
  */
 export const expandWindowUp = (
   rounds: Round[],
@@ -147,6 +147,42 @@ export const expandWindowUp = (
     height += round.height
   }
   return { start, end: current.end }
+}
+
+/**
+ * 按「视口当前看到哪几轮」重新算一个窗口。
+ *
+ * 这是上翻加载的正确做法。之前用 expandWindowUp 往里叠加，会出现死区：
+ * 窗口长到接近高度上限时，往上加一页会超限、又没超到需要卸载，
+ * 于是既不加载也不卸载，用户就卡在半路（实测停在 34 轮）。
+ *
+ * 这里先按「视口上方留 pageRounds、下方留 keepBelow」算出目标范围，
+ * 再按高度上限**先从底部裁、再从顶部裁**：
+ * 用户往上翻时底部是最先远离视口的部分，裁掉它不影响阅读位置。
+ */
+export const windowAroundViewport = (
+  rounds: Round[],
+  topIndex: number,
+  bottomIndex: number,
+  options: { pageRounds?: number; keepBelow?: number; maxHeight?: number } = {}
+): { start: number; end: number } => {
+  const pageRounds = options.pageRounds ?? 20
+  const keepBelow = options.keepBelow ?? 20
+  const maxHeight = options.maxHeight ?? MAX_LOADED_HEIGHT
+  let start = Math.max(0, topIndex - pageRounds)
+  let end = Math.min(rounds.length, Math.max(bottomIndex + 1, topIndex + 1) + keepBelow)
+  let height = rounds.slice(start, end).reduce((sum, r) => sum + r.height, 0)
+  // 先从底部裁：底部是最早离开视口的部分
+  while (height > maxHeight && end - 1 > bottomIndex) {
+    end -= 1
+    height -= rounds[end].height
+  }
+  // 还不够就从顶部裁，但绝不裁掉视口顶部那一轮
+  while (height > maxHeight && start < topIndex) {
+    height -= rounds[start].height
+    start += 1
+  }
+  return { start, end }
 }
 
 /**
