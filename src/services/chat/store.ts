@@ -64,6 +64,16 @@ import {
 const MODEL: ChatModel = 'deepseek-flash'
 /** 第三方 Anthropic 兼容网关要求显式给出输出上限 */
 const MAX_OUTPUT_TOKENS = 8192
+/**
+ * 官方 DeepSeek 的输出上限。
+ *
+ * 这个额度是「思考 + 正文」共享的：思考先输出，正文后输出。
+ * 8192 在思考模式下很容易被思考烧光，表现就是「只有思考过程，正文一个字都没有」，
+ * 而且服务端会以 stop_reason=max_tokens 正常收尾，界面上看起来像是回答丢了。
+ * 官方单轮最大输出 384K，这里取 64K：足够覆盖长思考 + 长正文，
+ * 又不会因为请求过大而拖慢首字。
+ */
+const DEEPSEEK_MAX_OUTPUT_TOKENS = 65536
 
 /** 发送时以输入框右下角选中的模型为准；会话里记录的 model 只用于展示 */
 const resolveModel = (_initial: ChatModel | null | undefined, provider: ActiveProvider): string =>
@@ -1588,6 +1598,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           ...(temperature === DEFAULT_TEMPERATURE ? {} : { temperature }),
           ...(provider.capabilities.files
             ? {
+                // 官方 DeepSeek 同样要显式给输出上限：不传时用服务端默认值，
+                // 思考一旦吃掉全部额度，正文就一个字都不会输出。
+                max_tokens: DEEPSEEK_MAX_OUTPUT_TOKENS,
                 thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
                 safety_check: SAFETY_CHECK,
                 tools: serverTools(initial.search ?? false),

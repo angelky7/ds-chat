@@ -86,6 +86,8 @@ export const zh = {
   unknownError: '未知错误',
   replyRefused: '你好，这个问题我暂时无法回答，让我们换个话题再聊聊吧。',
   replyRefusedKept: '这条回答已被撤回，只保留在这里展示，后续对话的上下文里不会包含它。',
+  replyOutputTruncated: '输出达到单轮上限，回答可能不完整。可以点「继续生成」接着写，或把问题拆小一些再问。',
+  replyThinkingExhausted: '这一轮的输出额度被思考过程用完了，所以还没有正文。可以点「继续生成」接着写，或把问题拆小一些再问。',
   messageThinkDuration: '已思考（用时 {count} 秒）',
   messageThinkDurationPlural: '已思考（用时 {count} 秒）',
   messageThinkStopped: '已停止',

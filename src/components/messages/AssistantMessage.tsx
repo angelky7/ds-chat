@@ -61,7 +61,12 @@ export const AssistantMessage = memo(function AssistantMessage({
   const refused = message.stopReason === 'refusal'
   const keptRefusal =
     refused && message.blocks.some((block) => block.type === 'text' || block.type === 'thinking')
-  const notice = streaming || keptRefusal ? null : describeReply(message)
+  // 截断提示只对最后一条显示：历史里的截断属于既成事实，逐条挂提示会很吵，
+  // 而「继续生成」按钮本来也只出现在最后一条。
+  const notice =
+    streaming || keptRefusal
+      ? null
+      : describeReply(message, { truncationHint: isLast })
   const answer = refused && !keptRefusal ? null : view.answer
   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
     .filter(Boolean)

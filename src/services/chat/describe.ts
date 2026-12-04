@@ -16,7 +16,10 @@ const getTemplateText = (reply: AssistantMessage) =>
     .join('')
 
 /** 回复出错或未正常结束时展示的提示 */
-export const describeReply = (reply: AssistantMessage): Notice | null => {
+export const describeReply = (
+  reply: AssistantMessage,
+  options: { truncationHint?: boolean } = {}
+): Notice | null => {
   if (reply.status === 'error' && reply.error) {
     const { kind, status, localMessage } = reply.error
     // 导入的历史可能来自不同版本；不识别的文案沿用保存时的原文。
@@ -67,6 +70,14 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
   }
   if (template) {
     return { text: template, presentation: 'response' }
+  }
+  if (reply.stopReason === 'max_tokens' && options.truncationHint !== false) {
+    // 输出额度是「思考 + 正文」共享的。思考先输出，额度被它吃光时正文一个字都没有，
+    // 服务端仍以正常结束收尾 —— 不说明的话，用户看到的就是「只有思考，回答不见了」。
+    const hasAnswer = reply.blocks.some((block) => block.type === 'text' && block.text.trim())
+    return {
+      text: translate(hasAnswer ? 'replyOutputTruncated' : 'replyThinkingExhausted'),
+    }
   }
   return null
 }

@@ -94,6 +94,10 @@ export const en = {
   replyRefused: "Sorry, that's beyond my current scope. Let's talk about something else.",
   replyRefusedKept:
     'This answer was retracted. It stays visible here, but it is not included in the following context.',
+  replyOutputTruncated:
+    'Output hit the per-turn limit, so the answer may be incomplete. Tap Continue to keep writing, or split the question into smaller parts.',
+  replyThinkingExhausted:
+    'This turn used up its output budget on thinking, so no answer text was produced. Tap Continue to keep writing, or split the question into smaller parts.',
   messageThinkDuration: 'Thought for {count} second',
   messageThinkDurationPlural: 'Thought for {count} seconds',
   messageThinkStopped: 'Stopped',
