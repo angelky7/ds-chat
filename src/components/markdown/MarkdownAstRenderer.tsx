@@ -1,4 +1,4 @@
-import { createElement, memo, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
+import { createElement, memo, useLayoutEffect, useRef, type ReactNode } from 'react'
 import clsx from 'clsx'
 import type {
   BlockContent,
@@ -6,6 +6,7 @@ import type {
   List as ListNode,
   PhrasingContent,
   Root,
+  RootContent,
   Table as TableNode,
 } from 'mdast'
 import { CitationLink } from '../search/CitationLink.js'
@@ -217,10 +218,17 @@ export const MarkdownAstRenderer = memo(function MarkdownAstRenderer({
   onUpdate,
   className,
   loading = false,
+  stableCount = 0,
 }: {
   ast: Root
   className?: string
   loading?: boolean
+  /**
+   * 前多少个顶层块已经「写完、不会再变」。
+   * 这些块单独用一个引用稳定的数组渲染，配合 memo 让 React 直接跳过，
+   * 流式时只重渲染最后还在长的那一块。
+   */
+  stableCount?: number
   /**
    * layoutEffect 之后触发 -> 进行页面滚动
    */
@@ -232,16 +240,27 @@ export const MarkdownAstRenderer = memo(function MarkdownAstRenderer({
     onUpdateRef.current()
   }, [ast.children])
 
-  return useMemo(
-    () => (
-      <div className={clsx('ds-markdown', className)}>
-        {/* 解析器在根节点下产出块级内容。 */}
+  // 已完成块的数组只在「又写完一块」时换新引用；其余帧引用不变，
+  // 下面那个 memo 组件就能整块跳过。
+  const stableRef = useRef<{ count: number; nodes: RootContent[] }>({ count: -1, nodes: [] })
+  if (stableRef.current.count !== stableCount) {
+    stableRef.current = { count: stableCount, nodes: ast.children.slice(0, stableCount) }
+  }
+  const stableNodes = stableRef.current.nodes
+  const liveNodes = stableCount > 0 ? ast.children.slice(stableCount) : ast.children
+
+  return (
+    <div className={clsx('ds-markdown', className)}>
+      {stableNodes.length > 0 ? (
         <MarkdownBlockContentOrDefinitionContent
-          nodes={ast.children as Array<BlockContent | DefinitionContent>}
+          nodes={stableNodes as Array<BlockContent | DefinitionContent>}
           loading={loading}
         />
-      </div>
-    ),
-    [className, ast.children, loading]
+      ) : null}
+      <MarkdownBlockContentOrDefinitionContent
+        nodes={liveNodes as Array<BlockContent | DefinitionContent>}
+        loading={loading}
+      />
+    </div>
   )
 })
