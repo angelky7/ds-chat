@@ -34,19 +34,75 @@ export const MAX_LOADED_HEIGHT = MAX_WINDOW_HEIGHT * 5
 
 /** 单条实测高度的缓存上限：只记住最近测量过的这么多条，避免长会话里无限增长 */
 const MEASURE_CACHE_LIMIT = 4000
+/** 持久化的条数上限：localStorage 不能塞太多 */
+const MEASURE_PERSIST_LIMIT = 3000
+const MEASURE_STORAGE_KEY = 'chat-demo:message-heights'
 
 /** 实测高度缓存：渲染过的消息把真实高度写回来，下次算窗口更准 */
 const measuredHeights = new Map<string, number>()
 /** 已测量高度的累加与计数，用来算平均值 */
 let measuredSum = 0
 let measuredCount = 0
+let loaded = false
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * 从 localStorage 恢复历史测量值。
+ * 会话第一次打开时若已有真实高度，总高度就不会用估算值，
+ * 既不会有「首开长度偏差」，也不会因此产生跳动。
+ */
+const ensureLoaded = () => {
+  if (loaded) {
+    return
+  }
+  loaded = true
+  try {
+    const raw = localStorage.getItem(MEASURE_STORAGE_KEY)
+    if (!raw) {
+      return
+    }
+    const entries = JSON.parse(raw) as [string, number][]
+    if (!Array.isArray(entries)) {
+      return
+    }
+    for (const entry of entries) {
+      if (Array.isArray(entry) && typeof entry[0] === 'string' && Number.isFinite(entry[1])) {
+        measuredHeights.set(entry[0], entry[1])
+        measuredSum += entry[1]
+        measuredCount += 1
+      }
+    }
+  } catch {
+    // 存储不可用或内容损坏时按空缓存处理，不影响功能
+  }
+}
+
+/** 攒一段时间再落盘，避免流式时频繁写 */
+const scheduleSave = () => {
+  if (typeof localStorage === 'undefined' || saveTimer !== null) {
+    return
+  }
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    try {
+      const entries = [...measuredHeights.entries()].slice(-MEASURE_PERSIST_LIMIT)
+      localStorage.setItem(MEASURE_STORAGE_KEY, JSON.stringify(entries))
+    } catch {
+      // 配额不足等情况下放弃持久化，下次仍按估算处理
+    }
+  }, 2000)
+}
 
 export const rememberHeight = (messageId: string, height: number) => {
   if (!Number.isFinite(height) || height <= 0) {
     return
   }
+  ensureLoaded()
   const previous = measuredHeights.get(messageId)
   if (previous !== undefined) {
+    if (previous === height) {
+      return
+    }
     // 更新已有测量：先扣掉旧值再加新值，保持平均准确
     measuredSum += height - previous
   } else {
@@ -70,9 +126,13 @@ export const rememberHeight = (messageId: string, height: number) => {
       measuredHeights.delete(next.value)
     }
   }
+  scheduleSave()
 }
 
-export const getRememberedHeight = (messageId: string) => measuredHeights.get(messageId)
+export const getRememberedHeight = (messageId: string) => {
+  ensureLoaded()
+  return measuredHeights.get(messageId)
+}
 
 /** 已测量消息的平均高度：用来给「还没测量过」的消息做估算，比固定常数准得多 */
 export const getAverageMeasurement = () => (measuredCount > 0 ? measuredSum / measuredCount : undefined)
@@ -81,6 +141,12 @@ export const clearMeasuredHeights = () => {
   measuredHeights.clear()
   measuredSum = 0
   measuredCount = 0
+  loaded = true
+  try {
+    localStorage.removeItem(MEASURE_STORAGE_KEY)
+  } catch {
+    // 存储不可用时忽略
+  }
 }
 
 /** 一「轮」：一条提问及其后续回答（含分支选择后的可见回答） */

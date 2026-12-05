@@ -81,6 +81,9 @@ export const en = {
   toolFindFailTooltip: 'No related content found',
   readingLink: 'Reading',
   commonNetworkErrorToast: 'Network Error. Please check your network status.',
+  errorBoundaryTitle: 'Something went wrong',
+  errorBoundaryDescription: 'The interface hit an unexpected error and stopped rendering to protect your data. Reload to continue; your conversations are stored locally.',
+  errorBoundaryReload: 'Reload',
   replyInvalidApiKey:
     'The API Key is invalid or has been deleted. Please replace it and try again.',
   replyInsufficientBalance: 'Insufficient account balance. Please top up and try again.',

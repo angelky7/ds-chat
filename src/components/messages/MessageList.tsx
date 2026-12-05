@@ -112,16 +112,38 @@ export const MessageList = ({
     setPreviousVersions(versions)
   }
 
-  // 校准：用实测均值给「还没测过的消息」估算，比固定常数准得多。
-  // 测量值攒够一批才重算一次（见下方 ResizeObserver），避免每测一条就重排。
-  const [measureTick, setMeasureTick] = useState(0)
-  const measureTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const rounds = useMemo(() => {
-    // measureTick 只用来让缓存失效（测量更新后要按新均值重算），不参与计算
-    void measureTick
+  /**
+   * 高度模型在「进入会话时」冻结一次，整个会话期间不再变。
+   *
+   * 之前每测到新高度就重算总高，导致挂载后 300ms 左右总高度突然大幅变化
+   * （实测 500 轮会话从 383120px 塌到 187304px），scrollTop 同步塌同样距离，
+   * 表现就是「突然白屏 + 自动滚到别处」。
+   * 现在实测值只用于「下次打开」，本次会话内总高恒定，滚动位置不会被拽走。
+   */
+  const frozenHeightsRef = useRef<{ sessionId: string; heights: Map<string, number> }>({
+    sessionId: '',
+    heights: new Map(),
+  })
+  if (frozenHeightsRef.current.sessionId !== session.id) {
+    const heights = new Map<string, number>()
     const average = getAverageMeasurement()
-    return splitRounds(messages, (id) => getRememberedHeight(id) ?? average)
-  }, [messages, measureTick])
+    for (const message of messages) {
+      const height = getRememberedHeight(message.id) ?? average
+      if (height !== undefined) {
+        heights.set(message.id, height)
+      }
+    }
+    frozenHeightsRef.current = { sessionId: session.id, heights }
+  }
+
+  const rounds = useMemo(
+    () => {
+      // session.id 只用于换会话时重算（高度快照已按会话重建）
+      void session.id
+      return splitRounds(messages, (id) => frozenHeightsRef.current.heights.get(id))
+    },
+    [messages, session.id]
+  )
 
   // 每轮的起始偏移与总高度。只在轮次结构变化时重算：
   // 实测高度只用于「下次打开」，不参与当前会话的总高度，
@@ -271,39 +293,26 @@ export const MessageList = ({
     return () => observer.disconnect()
   }, [isMobile, scrollToBottom])
 
-  // 记录已渲染消息的真实高度：既用于下次打开，也用于校准本次的估算值。
+  // 记录已渲染消息的真实高度：只供「下次打开」使用，本会话内不重算高度模型。
+  // 一旦在会话中途改总高度，scrollTop 会被同步拽走（表现为白屏 + 自动滚动）。
   useLayoutEffect(() => {
     const content = contentRef.current
     if (!content) {
       return
     }
-    let dirty = false
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const node = entry.target as HTMLElement
         const id = node.dataset.messageId
         if (id) {
           rememberHeight(id, entry.contentRect.height)
-          dirty = true
         }
-      }
-      // 攒 300ms 再统一重算，避免每测一条就重排一次
-      if (dirty && measureTimer.current === null) {
-        measureTimer.current = setTimeout(() => {
-          measureTimer.current = null
-          dirty = false
-          setMeasureTick((value) => value + 1)
-        }, 300)
       }
     })
     const nodes = content.querySelectorAll<HTMLElement>('[data-message-id]')
     nodes.forEach((node) => observer.observe(node))
     return () => {
       observer.disconnect()
-      if (measureTimer.current !== null) {
-        clearTimeout(measureTimer.current)
-        measureTimer.current = null
-      }
     }
   }, [visibleMessages])
 

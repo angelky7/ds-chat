@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { App } from './app/App.js'
+import { ErrorBoundary } from './components/base/ErrorBoundary.js'
 import { setupBrand } from './app/brand.js'
 import { stripReloadBust } from './app/reload.js'
 import { installStaleChunkGuard } from './app/staleChunk.js'
@@ -19,4 +20,8 @@ ensureKatex()
 setupTheme()
 setupBrand()
 
-createRoot(document.getElementById('root') as HTMLElement).render(<App />)
+createRoot(document.getElementById('root') as HTMLElement).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+)

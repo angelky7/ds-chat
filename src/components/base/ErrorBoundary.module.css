@@ -1,0 +1,41 @@
+.root {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 24px;
+  background: var(--dsw-alias-bg-primary, #fff);
+}
+
+.card {
+  max-width: 420px;
+  text-align: center;
+}
+
+.title {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, rgb(15, 17, 21));
+}
+
+.desc {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary, rgb(129, 133, 140));
+}
+
+.button {
+  padding: 7px 16px;
+  border: none;
+  border-radius: 18px;
+  background: var(--dsw-alias-brand-primary, rgb(57, 100, 254));
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.button:hover {
+  filter: brightness(1.05);
+}
