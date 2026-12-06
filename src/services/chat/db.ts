@@ -287,6 +287,38 @@ export const saveStagingFiles = (files: StoredFile[]): Promise<void> =>
   putFiles('filesStaging', files)
 
 /**
+ * 旧导入路径用：图片位于会话 JSON 之后，全部读完后回填具体 MIME，
+ * 保留归档给出的 isImage 标识。会遍历并重写会话记录，因此只在 legacy 模式下调用。
+ */
+export const updateStagingFileTypes = async (types: ReadonlyMap<string, string>): Promise<void> => {
+  const tx = (await getDB()).transaction('sessionsStaging', 'readwrite')
+  await Promise.all([
+    (async () => {
+      for (let cursor = await tx.store.openCursor(); cursor; cursor = await cursor.continue()) {
+        const session = cursor.value
+        let changed = false
+        for (const message of session.messages) {
+          if (message.role !== 'user') {
+            continue
+          }
+          for (const file of message.files) {
+            const type = types.get(file.id) ?? ''
+            if (file.mimeType !== type) {
+              file.mimeType = type
+              changed = true
+            }
+          }
+        }
+        if (changed) {
+          await cursor.update(session)
+        }
+      }
+    })(),
+    tx.done,
+  ])
+}
+
+/**
  * 导入完成后用暂存替换正式数据：同一事务中替换会话、摘要和原件，并清空暂存。
  * 逐条游标复制，同一时间只读取一条记录；事务失败时整体回滚，正式数据不变。
  * `onProgress` 按搬移的记录条数（会话 + 原件各一条）汇报，供导入进度弹窗使用。
@@ -295,7 +327,8 @@ export const saveStagingFiles = (files: StoredFile[]): Promise<void> =>
  * 微任务往返；把写入 promise 收集起来与 `tx.done` 一起等待即可，错误照常整体回滚。
  */
 export const commitStaging = async (
-  onProgress?: (done: number, total: number) => void
+  onProgress?: (done: number, total: number) => void,
+  mode: 'legacy' | 'fast' = 'fast'
 ): Promise<SessionSummary[]> => {
   const database = await getDB()
   // 先数一遍总量：两个 count 都走索引计数，比搬移本身便宜得多。
@@ -329,15 +362,27 @@ export const commitStaging = async (
         cursor;
         cursor = await cursor.continue()
       ) {
-        pending.push(target.put(cursor.value))
+        // 旧路径保持「逐条等待」，行为与改造前完全一致；
+        // 新路径只排队、批量等待，减少几千次微任务往返。
+        if (mode === 'legacy') {
+          await target.put(cursor.value)
+        } else {
+          pending.push(target.put(cursor.value))
+        }
         moved += 1
         onProgress?.(moved, total)
         if (to === 'sessions') {
           const summary = storedSummary(cursor.value as Session)
-          pending.push(tx.objectStore('sessionSummaries').put(summary))
+          if (mode === 'legacy') {
+            await tx.objectStore('sessionSummaries').put(summary)
+          } else {
+            pending.push(tx.objectStore('sessionSummaries').put(summary))
+          }
           summaries.push(toSessionSummary(summary))
         }
-        await drain()
+        if (mode === 'fast') {
+          await drain()
+        }
       }
       await tx.objectStore(from).clear()
     } catch (error) {

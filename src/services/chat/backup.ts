@@ -50,14 +50,16 @@ export const exportHistory = (
  */
 export const importHistory = (
   file: File,
-  progress?: ProgressHandlers
+  progress?: ProgressHandlers,
+  mode: 'legacy' | 'fast' = 'fast'
 ): Promise<number> =>
   enqueueBackup(async () => {
     const { checkArchiveFormat, importArchive } = await import('./history/importArchive.js')
     await checkArchiveFormat(file)
     return replaceHistory(
-      () => importArchive(file, progress),
-      (done, total) => progress?.onProgress?.(done, total, 'items')
+      () => importArchive(file, progress, mode),
+      (done, total) => progress?.onProgress?.(done, total, 'items'),
+      mode
     )
   })
 

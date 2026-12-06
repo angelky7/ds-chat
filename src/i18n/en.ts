@@ -379,6 +379,12 @@ export const en = {
     'Importing chat history replaces all local chats and attachments. Supports ZIP files exported from DeepSeek.',
   historyImportMobileHint:
     ' If your phone only offers the camera or gallery, open this page in Chrome or Edge to import.',
+  historyImportFast: 'Fast import (beta)',
+  historyImportFastDescription:
+    'Reads faster and suits larger backups. If anything looks wrong, use the normal import above.',
+  historyImportFastAction: 'Fast import',
+  historyImportFastConfirmHint:
+    'Fast import uses the new reader (beta) and uses a little more memory. If the result looks wrong, use the normal import.',
   historyImportedOne: 'Imported 1 chat',
   historyImported: 'Imported {count} chats',
   historyImportFailed:

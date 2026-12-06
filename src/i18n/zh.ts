@@ -351,6 +351,10 @@ export const zh = {
   historyImportConfirmDescription: '上传的历史对话会覆盖当前所有对话记录，是否确认导入？',
   historyImportDescription: '导入历史对话会覆盖全部本地对话和附件，支持 DeepSeek 导出的 ZIP 文件。',
   historyImportMobileHint: '若只弹出相机、相册而选不到文件，请改用 Chrome 或 Edge 打开本页后再导入。',
+  historyImportFast: '快速导入（beta）',
+  historyImportFastDescription: '读取更快，适合较大的备份；若导入异常，请改用上面的普通导入。',
+  historyImportFastAction: '快速导入',
+  historyImportFastConfirmHint: '快速导入使用新的读取实现（beta），会多占一点内存。若结果异常，请改用普通导入。',
   historyImportedOne: '已导入 1 个对话',
   historyImported: '已导入 {count} 个对话',
   historyImportFailed:

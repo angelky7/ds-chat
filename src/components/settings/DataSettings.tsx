@@ -34,23 +34,27 @@ const errorStatus = (key: TranslationKey, error: unknown): Status => ({
 })
 
 /** 选文件后先提示覆盖；确认后才检查文件并执行导入，任何错误都提示导入失败。 */
+/** 待确认的导入：记下文件与读取策略（普通导入走旧实现，快速导入走新实现）。 */
+type PendingImport = { file: File; mode: 'legacy' | 'fast' }
+
 const useHistoryImport = () => {
-  const [file, setFile] = useState<File | null>(null)
+  const [pending, setPending] = useState<PendingImport | null>(null)
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<Status>(null)
   const importing = useRef(false)
 
   const confirm = async () => {
-    if (!file || importing.current) {
+    const target = pending
+    if (!target || importing.current) {
       return
     }
     importing.current = true
-    setFile(null)
+    setPending(null)
     setBusy(true)
     setStatus(null)
     beginBackupProgress('import')
     try {
-      const count = await importHistory(file, progressHandlers)
+      const count = await importHistory(target.file, progressHandlers, target.mode)
       setStatus({ key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })
     } catch (error) {
       // 用户在进度弹窗里点了取消：不是失败，原有对话也没有改动。
@@ -79,7 +83,15 @@ const useHistoryImport = () => {
     }
   }
 
-  return { file, busy, status, select: setFile, cancel: () => setFile(null), confirm }
+  return {
+    file: pending?.file ?? null,
+    mode: pending?.mode ?? 'fast',
+    busy,
+    status,
+    select: (file: File, mode: 'legacy' | 'fast') => setPending({ file, mode }),
+    cancel: () => setPending(null),
+    confirm,
+  }
 }
 
 const useHistoryDelete = (onBusyChange?: (busy: boolean) => void) => {
@@ -141,25 +153,39 @@ const useCoarsePointer = () => {
   return coarse
 }
 
-/** 导入 = 覆盖：用选中文件替换本地全部会话与附件。 */
+/**
+ * 导入 = 覆盖：用选中文件替换本地全部会话与附件。
+ *
+ * 两个入口共用同一套校验与确认流程：
+ * - `legacy`：旧实现（逐次按需读取、Blob 落库、收尾回填 MIME），行为与历史版本一致；
+ * - `fast`：新实现（整体读入/滚动窗口 + 原字节落库），更快但为 beta。
+ */
 const ImportHistory = ({
   historyImport,
   disabled,
+  mode,
 }: {
   historyImport: ReturnType<typeof useHistoryImport>
   disabled: boolean
+  mode: 'legacy' | 'fast'
 }) => {
   const t = useTranslate()
   const coarse = useCoarsePointer()
+  const fast = mode === 'fast'
+  const label = fast ? t('historyImportFast') : t('historyImport')
+  const description = fast
+    ? coarse
+      ? `${t('historyImportFastDescription')}${t('historyImportMobileHint')}`
+      : t('historyImportFastDescription')
+    : coarse
+      ? `${t('historyImportDescription')}${t('historyImportMobileHint')}`
+      : t('historyImportDescription')
+  const actionLabel = fast ? t('historyImportFastAction') : t('upload')
 
   return (
     <SettingCell
-      label={t('historyImport')}
-      description={
-        coarse
-          ? `${t('historyImportDescription')}${t('historyImportMobileHint')}`
-          : t('historyImportDescription')
-      }
+      label={label}
+      description={description}
       status={historyImport.status}
       action={
         <span className={styles.importButton}>
@@ -173,7 +199,7 @@ const ImportHistory = ({
             tabIndex={-1}
           >
             <IconUploadOutline14 />
-            {disabled ? t('historyImporting') : t('upload')}
+            {disabled ? t('historyImporting') : actionLabel}
           </Button>
           {/*
             接住点击的是盖在按钮上的原生 input：手指直接触发选择器，不走 programmatic click ——
@@ -184,14 +210,14 @@ const ImportHistory = ({
           <input
             type="file"
             accept={IMPORT_ACCEPT}
-            aria-label={disabled ? t('historyImporting') : t('upload')}
+            aria-label={disabled ? t('historyImporting') : actionLabel}
             disabled={disabled}
             className={styles.fileInput}
             onChange={(event) => {
               const file = event.target.files?.[0]
               event.target.value = ''
               if (file) {
-                historyImport.select(file)
+                historyImport.select(file, mode)
               }
             }}
           />
@@ -270,7 +296,9 @@ export const DataSettings = ({
 
   return (
     <div className={className}>
-      <ImportHistory historyImport={historyImport} disabled={busy} />
+      {/* 普通导入保留旧实现；快速导入是新实现（beta），两者可随时互相兜底。 */}
+      <ImportHistory historyImport={historyImport} disabled={busy} mode="legacy" />
+      <ImportHistory historyImport={historyImport} disabled={busy} mode="fast" />
       <ExportHistory disabled={busy} />
       <SettingCell
         label={t('deleteAllSessions')}
@@ -354,6 +382,9 @@ const ImportConfirm = ({
       }
     >
       <div className={styles.importConfirmText}>{t('historyImportConfirmDescription')}</div>
+      {historyImport.mode === 'fast' ? (
+        <div className={styles.importConfirmText}>{t('historyImportFastConfirmHint')}</div>
+      ) : null}
     </Modal>
   )
 }

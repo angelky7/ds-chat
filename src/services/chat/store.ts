@@ -502,7 +502,9 @@ const waitForIdle = (sessionId?: string) =>
  */
 export const replaceHistory = async (
   write: () => Promise<void>,
-  onCommitProgress?: (done: number, total: number) => void
+  onCommitProgress?: (done: number, total: number) => void,
+  /** 写入策略：legacy 逐条等待（旧行为），fast 批量等待 */
+  commitMode: 'legacy' | 'fast' = 'fast'
 ): Promise<number> => {
   if (get().importingHistory) {
     throw new Error('History replacement is already in progress')
@@ -522,7 +524,7 @@ export const replaceHistory = async (
     let summaries: SessionSummary[]
     try {
       await write()
-      summaries = await db.commitStaging(onCommitProgress)
+      summaries = await db.commitStaging(onCommitProgress, commitMode)
     } catch (error) {
       await db.clearStaging().catch(db.reportStorageError('clear unfinished history replacement'))
       throw error

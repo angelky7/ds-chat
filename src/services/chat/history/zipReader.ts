@@ -359,6 +359,14 @@ const readEntryOffset = async (read: ReadBytes, entry: Entry, boundary: number) 
   return start
 }
 
+/**
+ * 导入读取策略：
+ * - `legacy`：每次按需读取（旧实现），内存占用最小，条目多时较慢；
+ * - `fast`：小归档整体读入 / 大归档 2MB 滚动窗口，快得多但会多占一点内存。
+ * 设置页分别对应「导入」与「快速导入（beta）」两个入口。
+ */
+export type ArchiveReadMode = 'legacy' | 'fast'
+
 export type ArchiveEntry = {
   path: string
   size: number
@@ -375,9 +383,13 @@ export type ArchiveBytesReporter = (loaded: number, total: number) => void
  */
 export async function* readArchive(
   file: File,
-  onBytes?: ArchiveBytesReporter
+  onBytes?: ArchiveBytesReporter,
+  mode: ArchiveReadMode = 'fast'
 ): AsyncGenerator<ArchiveEntry> {
-  const reader = await makeReader(file)
+  const reader =
+    mode === 'fast'
+      ? await makeReader(file)
+      : { read: (start: number, length: number) => readBytes(file, start, length) }
   const directory = await readDirectory(reader.read, file.size)
   // 目录条目不计入总量：它们没有数据，也不产出 ArchiveEntry。
   const total = directory.entries.reduce(

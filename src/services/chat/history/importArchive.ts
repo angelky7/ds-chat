@@ -10,9 +10,11 @@ import {
   ArchiveError,
   isZipFile,
   readArchive,
+  readEntry,
   readEntryBytes,
   skipEntry,
   type ArchiveEntry,
+  type ArchiveReadMode,
 } from './zipReader.js'
 
 /** 从原件字节补充图片 MIME；无法识别时为空字符串，图片身份仍由归档的 is_image 决定。 */
@@ -97,8 +99,10 @@ export const checkArchiveFormat = async (file: File): Promise<void> => {
  */
 export const importArchive = async (
   file: File,
-  progress: ProgressHandlers = {}
+  progress: ProgressHandlers = {},
+  mode: ArchiveReadMode = 'fast'
 ): Promise<void> => {
+  const fast = mode === 'fast'
   if (!(await isZipFile(file))) {
     fail('backupUnrecognized')
   }
@@ -112,7 +116,8 @@ export const importArchive = async (
 
   // 分批写入暂存：逐条/逐张开事务在手机上开销很大。
   const pendingSessions: Session[] = []
-  const pendingFiles: { id: string; bytes: Uint8Array; mimeType: string }[] = []
+  const pendingRaw: { id: string; bytes: Uint8Array; mimeType: string }[] = []
+  const pendingBlob: db.StoredFile[] = []
   let pendingFileBytes = 0
   const flushSessions = async () => {
     if (pendingSessions.length) {
@@ -120,10 +125,14 @@ export const importArchive = async (
     }
   }
   const flushFiles = async () => {
-    if (pendingFiles.length) {
-      await db.saveStagingFilesRaw(pendingFiles.splice(0))
-      pendingFileBytes = 0
+    if (fast) {
+      if (pendingRaw.length) {
+        await db.saveStagingFilesRaw(pendingRaw.splice(0))
+      }
+    } else if (pendingBlob.length) {
+      await db.saveStagingFiles(pendingBlob.splice(0))
     }
+    pendingFileBytes = 0
   }
 
   const saveImage = async (entry: ArchiveEntry, id: string) => {
@@ -131,13 +140,22 @@ export const importArchive = async (
       await skipEntry(entry)
       return
     }
-    const bytes = await readEntryBytes(entry)
-    const type = imageType(bytes.subarray(0, 16))
-    // 直接保存原始字节：MIME 与图片身份在写入时已确定，不再回填会话 JSON。
-    pendingFiles.push({ id, bytes, mimeType: type })
-    pendingFileBytes += bytes.byteLength
-    stored.set(id, type)
-    if (pendingFiles.length >= 20 || pendingFileBytes >= 8 * 1024 * 1024) {
+    if (fast) {
+      const bytes = await readEntryBytes(entry)
+      const type = imageType(bytes.subarray(0, 16))
+      // 直接保存原始字节：MIME 与图片身份在写入时已确定，不再回填会话 JSON。
+      pendingRaw.push({ id, bytes, mimeType: type })
+      pendingFileBytes += bytes.byteLength
+      stored.set(id, type)
+    } else {
+      // 旧路径保持原样：Blob 往返，收尾时由 updateStagingFileTypes 回填会话里的 MIME。
+      const data = await readEntry(entry)
+      const type = imageType(new Uint8Array(await data.slice(0, 16).arrayBuffer()))
+      pendingBlob.push({ id, blob: new Blob([data], { type }) })
+      pendingFileBytes += data.size
+      stored.set(id, type)
+    }
+    if (pendingRaw.length + pendingBlob.length >= 20 || pendingFileBytes >= 8 * 1024 * 1024) {
       await flushFiles()
     }
   }
@@ -150,9 +168,13 @@ export const importArchive = async (
 
   progress.onStage?.('reading')
   try {
-    for await (const entry of readArchive(file, (loaded, total) => {
-      progress.onProgress?.(loaded, total, 'bytes')
-    })) {
+    for await (const entry of readArchive(
+      file,
+      (loaded, total) => {
+        progress.onProgress?.(loaded, total, 'bytes')
+      },
+      mode
+    )) {
       // 只在条目边界收手：当前条目已完整读完，暂存里不会留下半条会话。
       checkCancelled()
       const { path } = entry
@@ -216,6 +238,10 @@ export const importArchive = async (
   await flushSessions()
   await flushFiles()
   // 随后的一整库替换属于写入阶段，进度条切成不确定态。
-  // 图片 MIME 已在写入暂存时确定，写入正式库时无需再遍历会话回填。
   progress.onStage?.('writing')
+  if (!fast) {
+    // 旧路径：图片 MIME 回填进会话 JSON。
+    // 新路径在写入原件时已确定 MIME，消费方以 blob.type 优先，无需这一遍遍历。
+    await db.updateStagingFileTypes(stored)
+  }
 }
