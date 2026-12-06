@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, memo } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { useUploads } from '../../services/attachments.js'
 import { loadFile } from '../../services/chat/db.js'
@@ -66,7 +66,7 @@ const useUploadState = (file: FileAttachment) =>
  *   上传失败显示品牌色描边 + 中心重试图标（可重试）或 photo-error 图标（不可重试）。
  * - 文件：显示文件卡片。
  */
-export const MessageFile = ({
+const MessageFileInner = ({
   file,
   onRetry,
 }: {
@@ -187,3 +187,5 @@ export const MessageFile = ({
     />
   )
 }
+
+export const MessageFile = memo(MessageFileInner)

@@ -1,5 +1,5 @@
 import type { ActiveProvider } from '../providers.js'
-import { request } from './client.js'
+import { REQUEST_TIMEOUT_MS, request } from './client.js'
 
 /** DeepSeek 账户余额：官方按币种返回，一般只有一项 */
 export type BalanceInfo = {
@@ -61,12 +61,16 @@ export const fetchBalance = async (
   if (!options.force && cached && Date.now() - cached.at < CACHE_MS) {
     return cached.value
   }
-  const response = await request(url, {
-    method: 'GET',
-    // 余额接口只认 Bearer，不接受 x-api-key
-    headers: { Authorization: `Bearer ${target.apiKey}` },
-    signal: options.signal,
-  })
+  const response = await request(
+    url,
+    {
+      method: 'GET',
+      // 余额接口只认 Bearer，不接受 x-api-key
+      headers: { Authorization: `Bearer ${target.apiKey}` },
+      signal: options.signal,
+    },
+    REQUEST_TIMEOUT_MS
+  )
   const value = parseBalance((await response.json()) as BalanceBody)
   cache.set(key, { at: Date.now(), value })
   return value

@@ -67,15 +67,58 @@ const readErrorResponse = async (
   return new ApiError(kind, message, response.status)
 }
 
-export const request = async (url: string, init: RequestInit): Promise<Response> => {
+/** 非流式请求的兜底超时：服务端或中转挂起时不能一直 pending。 */
+export const REQUEST_TIMEOUT_MS = 30_000
+/** 上传/语音这类会传较大数据的请求留更长的余量。 */
+export const LONG_TIMEOUT_MS = 120_000
+
+/**
+ * 合并外部 signal 与超时。手写而不用 AbortSignal.any / AbortSignal.timeout：
+ * 后者要 Safari 17.4+，老 iPhone 上会抛 TypeError，比不加超时更糟。
+ * 外部 signal 的监听用 `once`，只在真正 abort 时移除，读取 body 期间取消依然有效。
+ */
+const withDeadline = (signal: AbortSignal | undefined, ms: number) => {
+  const controller = new AbortController()
+  const forward = () => controller.abort(signal?.reason)
+  if (signal) {
+    if (signal.aborted) {
+      forward()
+    } else {
+      signal.addEventListener('abort', forward, { once: true })
+    }
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Request timeout', 'TimeoutError'))
+  }, ms)
+  return {
+    signal: controller.signal,
+    // 只清定时器：外部 signal 的监听保留到请求结束，body 读取期间取消仍要生效
+    release: () => clearTimeout(timer),
+  }
+}
+
+export const request = async (
+  url: string,
+  init: RequestInit,
+  /** 不传表示不设超时（流式请求由调用方的 signal 控制生命周期） */
+  timeoutMs?: number
+): Promise<Response> => {
+  const deadlineMs = timeoutMs ?? 0
+  const deadline = deadlineMs > 0 ? withDeadline(init.signal ?? undefined, deadlineMs) : null
   let response: Response
   try {
-    response = await fetch(url, init)
+    response = await fetch(url, deadline ? { ...init, signal: deadline.signal } : init)
   } catch (error) {
+    // 超时与用户主动取消要区分开：前者提示超时，后者保持 AbortError 语义
+    if (deadline && !init.signal?.aborted && deadline.signal.aborted) {
+      throw new ApiError('network', `请求超时（${Math.round(deadlineMs / 1000)} 秒无响应）`)
+    }
     if (init.signal?.aborted) {
       throw error
     }
     throw new ApiError('network', error instanceof Error ? error.message : String(error))
+  } finally {
+    deadline?.release()
   }
   if (!response.ok) {
     throw await readErrorResponse(response)
@@ -120,11 +163,11 @@ export const verifyApiKey = async (
       ? { 'x-api-key': provider.apiKey, Authorization: `Bearer ${provider.apiKey}` }
       : { Authorization: `Bearer ${provider.apiKey}` }
   try {
-    await request(modelsEndpoint(provider), {
-      method: 'GET',
-      headers: authHeaders,
-      signal,
-    })
+    await request(
+      modelsEndpoint(provider),
+      { method: 'GET', headers: authHeaders, signal },
+      REQUEST_TIMEOUT_MS
+    )
   } catch (error) {
     const unverifiable =
       error instanceof ApiError &&
@@ -151,21 +194,29 @@ export const uploadFile = async (
     form.append('purpose', purpose)
   }
   form.append('file', file)
-  const response = await request(`${ANTHROPIC_BASE_URL}/files`, {
-    method: 'POST',
-    headers: anthropicHeaders(apiKey, true),
-    body: form,
-    signal,
-  })
+  const response = await request(
+    `${ANTHROPIC_BASE_URL}/files`,
+    {
+      method: 'POST',
+      headers: anthropicHeaders(apiKey, true),
+      body: form,
+      signal,
+    },
+    LONG_TIMEOUT_MS
+  )
   return (await response.json()) as FileObject
 }
 
 /** DELETE /anthropic/v1/files/{file_id} */
 export const deleteFile = async (apiKey: string, fileId: string): Promise<void> => {
-  await request(`${ANTHROPIC_BASE_URL}/files/${encodeURIComponent(fileId)}`, {
-    method: 'DELETE',
-    headers: anthropicHeaders(apiKey, true),
-  })
+  await request(
+    `${ANTHROPIC_BASE_URL}/files/${encodeURIComponent(fileId)}`,
+    {
+      method: 'DELETE',
+      headers: anthropicHeaders(apiKey, true),
+    },
+    REQUEST_TIMEOUT_MS
+  )
 }
 
 const hasFile = (body: CreateMessageRequest) =>

@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import {
   IconGlobeLanguageOutline14,
   IconPaperclipOutline16,
@@ -56,9 +56,19 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const draft = useDrafts((state) => state.drafts.get(sessionId) ?? EMPTY_DRAFT)
   const { text, attachments } = draft
   const setText = (value: string) => setDraftText(sessionId, value)
-  const draftReady = useUploads(
-    (state) => prepareDraftMessage(draft, state.tasks, inline) !== null
+  // 只订阅任务状态的摘要：完整执行 prepareDraftMessage 会遍历全部附件、解析 MIME，
+// 放在选择器里意味着每次上传任务状态变化都重算一遍。这里把计算挪到组件体内 memo。
+  const taskDigest = useUploads((state) =>
+    Object.keys(state.tasks)
+      .map((id) => `${id}:${state.tasks[id].status}`)
+      .join('|')
   )
+  const draftReady = useMemo(() => {
+    // taskDigest 只作为「任务集合或状态变化」的依赖标记，实际数据从 store 现取，
+    // 避免在选择器里遍历全部附件。
+    void taskDigest
+    return prepareDraftMessage(draft, useUploads.getState().tasks, inline) !== null
+  }, [draft, inline, taskDigest])
   const streaming = useChatStore(
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )

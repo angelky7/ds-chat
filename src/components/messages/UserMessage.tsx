@@ -37,6 +37,8 @@ export const UserMessage = memo(function UserMessage({
   onSelectVersion: SelectMessageVersion
 }) {
   const t = useTranslate()
+  // 旧数据可能没有 files 字段：渲染路径统一按空数组兜底
+  const files = Array.isArray(message.files) ? message.files : []
   const showAvatars = useAppearance((state) => state.showAvatars)
   const avatar = useAppearance((state) => state.userAvatar)
 
@@ -46,14 +48,14 @@ export const UserMessage = memo(function UserMessage({
       data-message-id={message.id}
     >
       <div className={styles.body}>
-        {message.files.length > 0 ? (
+        {files.length > 0 ? (
           <div
             className={clsx(
               styles.files,
-              message.files.some((file) => !file.isImage) && styles.filesWithDocuments
+              files.some((file) => !file.isImage) && styles.filesWithDocuments
             )}
           >
-            {message.files.map((file) => (
+            {files.map((file) => (
               <MessageFile
                 key={file.id}
                 file={file}

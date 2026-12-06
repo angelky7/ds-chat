@@ -600,9 +600,19 @@ export const useActiveProvider = (): ActiveProvider => {
 }
 
 /** 对话请求地址：Anthropic 走 /v1/messages，OpenAI 兼容走 /chat/completions */
+/**
+ * Anthropic 协议的接口地址都以 /v1 开头。自定义服务商常把接口地址填成
+ * `https://host/v1`（很自然的写法），直接再拼 /v1 会得到 /v1/v1/messages 并报 404。
+ * 这里统一先去掉尾部斜杠，已带 /v1 就不再追加。
+ */
+const anthropicBase = (baseUrl: string): string => {
+  const trimmed = baseUrl.replace(/\/+$/, '')
+  return trimmed.endsWith('/v1') ? trimmed : `${trimmed}/v1`
+}
+
 export const messagesEndpoint = (provider: ActiveProvider): string =>
   provider.protocol === 'anthropic'
-    ? `${provider.baseUrl}/v1/messages`
+    ? `${anthropicBase(provider.baseUrl)}/messages`
     : `${provider.baseUrl}/chat/completions`
 
 /** 校验 Key 用的只读地址；DeepSeek 的 /models 挂在根路径下 */
@@ -610,5 +620,5 @@ export const modelsEndpoint = (provider: ActiveProvider): string =>
   provider.id === 'deepseek'
     ? `${API_ORIGIN}/models`
     : provider.protocol === 'anthropic'
-      ? `${provider.baseUrl}/v1/models`
+      ? `${anthropicBase(provider.baseUrl)}/models`
       : `${provider.baseUrl}/models`

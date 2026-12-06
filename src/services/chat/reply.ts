@@ -458,7 +458,9 @@ export const toRequestMessages = (
   const checkpointIndex = checkpoint && rest.length > 0 ? opening.length : -1
   rounds.forEach(([user, reply], index) => {
     const keepImages = index >= rounds.length - HISTORIC_IMAGE_ROUNDS
-    const files = everyTurn ? user.files : keepImages ? user.files.filter((file) => file.isImage) : []
+    // 旧数据可能缺 files 字段，请求组装路径按空数组兜底
+    const attached = Array.isArray(user.files) ? user.files : []
+    const files = everyTurn ? attached : keepImages ? attached.filter((file) => file.isImage) : []
     const blocks = toFileBlocks(files, images)
     // 附件没能进请求（文档不回传、已超出上下文、或本地已没有原件）时补一句说明，
     // 既保住这一轮问答，也避免模型假装读过原文。
@@ -466,7 +468,7 @@ export const toRequestMessages = (
       // 检查点并入第一条未覆盖的提问：既保住摘要，也不会出现连续两条 user
       index === checkpointIndex ? checkpoint : '',
       user.content,
-      user.files.length > 0 && blocks.length === 0 ? OMITTED_ATTACHMENTS : '',
+      attached.length > 0 && blocks.length === 0 ? OMITTED_ATTACHMENTS : '',
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -522,7 +524,7 @@ export type CompactionRound = [UserMessage, AssistantMessage]
 export const toCompactionReplay = (rounds: CompactionRound[]): MessageParam[] => {
   const messages: MessageParam[] = []
   for (const [user, reply] of rounds) {
-    if (!user.content && user.files.length === 0) {
+    if (!user.content && !(Array.isArray(user.files) && user.files.length > 0)) {
       continue
     }
     messages.push({

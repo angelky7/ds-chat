@@ -292,7 +292,7 @@ const persist = (sessionId: string) => {
       if (epoch !== historyEpoch) {
         return
       }
-      return db.saveSession(session, files)
+      return db.saveSession(session, files, () => epoch === historyEpoch)
     })
     .then(() => {
       if (epoch !== historyEpoch || !getSession(sessionId)) {

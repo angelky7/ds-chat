@@ -12,5 +12,5 @@
     "rootDir": "..",
     "outDir": "../.checker-build"
   },
-  "include": ["../src/app/updateChecker.ts"]
+  "include": ["../src/app/updateChecker.ts", "../src/services/providers.ts", "globals.d.ts"]
 }

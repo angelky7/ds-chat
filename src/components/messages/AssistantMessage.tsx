@@ -59,8 +59,9 @@ export const AssistantMessage = memo(function AssistantMessage({
   // 安全拒绝：默认丢弃已下发的思考与正文，只显示模板答复；
   // 打开「保留被撤回的回答」后内容还在，就不再显示模板，改成一句撤回说明。
   const refused = message.stopReason === 'refusal'
-  const keptRefusal =
-    refused && message.blocks.some((block) => block.type === 'text' || block.type === 'thinking')
+  // 旧数据可能没有 blocks 字段（或在压缩后被截断），渲染路径按空数组兜底
+  const blocks = Array.isArray(message.blocks) ? message.blocks : []
+  const keptRefusal = refused && blocks.some((block) => block.type === 'text' || block.type === 'thinking')
   // 截断提示只对最后一条显示：历史里的截断属于既成事实，逐条挂提示会很吵，
   // 而「继续生成」按钮本来也只出现在最后一条。
   const notice =

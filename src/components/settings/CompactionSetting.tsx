@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import {
@@ -47,15 +47,18 @@ export const CompactionSetting = () => {
   const busy = useChatStore((state) =>
     state.activeId ? Boolean(state.compacting[state.activeId]) : false
   )
-  // 估算当前上下文压力：只统计「会真正发出去」的内容（未覆盖轮次 + 摘要 + 开场保留轮次）
-  const pressure = useChatStore((state) => {
-    const session = state.activeId ? state.sessionCache[state.activeId] : undefined
+  // 估算当前上下文压力：只统计「会真正发出去」的内容（未覆盖轮次 + 摘要 + 开场保留轮次）。
+  // 放在选择器里会让设置面板打开期间每次 store 变化都重算一遍，改为按会话引用变化才重算。
+  const session = useChatStore((state) =>
+    state.activeId ? state.sessionCache[state.activeId] : undefined
+  )
+  const pinnedRounds = useSettings((state) => state.pinnedRounds)
+  const pressure = useMemo(() => {
     if (!session) {
       return 0
     }
-    const { pinnedRounds } = useSettings.getState()
     return estimateContextTokens(getVisibleMessages(session), session.compaction, pinnedRounds)
-  })
+  }, [session, pinnedRounds])
   const window = contextWindowOf(activeProvider().model)
   const percent = window > 0 ? (pressure / window) * 100 : 0
   const [status, setStatus] = useState<SettingStatus>(null)

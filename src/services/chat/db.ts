@@ -106,11 +106,25 @@ export const loadSession = async (id: string): Promise<Session | undefined> => {
   return session ? sanitizeSession(session) : undefined
 }
 
-export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<void> => {
+export const saveSession = async (
+  session: Session,
+  files: StoredFile[] = [],
+  /**
+   * 事务开始后、写入前再校验一次：整库替换（导入/清空）可能在排队与真正落地之间完成，
+   * 若不在这里复核，旧快照会盖进新库（表现为「导入后多出一条旧会话」）。
+   * 同步回调，IDB 事务内不能 await 非 IDB 的 Promise。
+   */
+  shouldCommit?: () => boolean
+): Promise<void> => {
   const summary = storedSummary(session)
   // Blob → ArrayBuffer 必须在开事务前完成：事务里 await 非 IDB 的 Promise 会自动提交而失效。
   const records = await Promise.all(files.map(toRecord))
   const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
+  if (shouldCommit && !shouldCommit()) {
+    // 已被整库替换作废：直接放弃本次写入，正式数据保持替换后的结果
+    tx.abort()
+    return
+  }
   await Promise.all([
     (async () => {
       try {

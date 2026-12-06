@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import clsx from 'clsx'
 import styles from './Avatar.module.css'
 
@@ -28,7 +29,7 @@ const UserMark = () => (
 )
 
 /** 消息头像：配置过图片时显示图片，否则用内置标识 */
-export const Avatar = ({
+const AvatarInner = ({
   role,
   src,
   className,
@@ -47,3 +48,5 @@ export const Avatar = ({
     )}
   </div>
 )
+
+export const Avatar = memo(AvatarInner)

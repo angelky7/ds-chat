@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { checkForUpdate, dismissUpdate } from './updateChecker.js'
+import { useShallow } from 'zustand/react/shallow'
 import { applyAppearance, useAppearance } from '../services/appearance.js'
 import { useTheme } from './theme.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
@@ -56,7 +57,9 @@ export const App = () => {
   )
   const activeId = useChatStore((state) => state.activeId)
   const theme = useTheme()
-  const appearance = useAppearance()
+  // 外观只需要在顶层字段真正变化时重新应用样式；整店订阅会让流式期间的每次更新
+  // 都重渲染整个 App（含侧栏、设置、搜索结果等兄弟节点）。
+  const appearance = useAppearance(useShallow((state) => state))
   const [updateVersion, setUpdateVersion] = useState<string | null>(null)
 
   usePreventPageScroll(isMobile)
