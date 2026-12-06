@@ -175,17 +175,21 @@ export const MessageList = ({
   }
 
   const startMessage = rounds[range.start]?.start ?? 0
-  const endMessage = range.end > 0 ? rounds[range.end - 1].end : -1
+  // 切会话或消息变少时，本轮的 range 还是上一份数据的旧值（setRange 要到下一次渲染才生效），
+  // 直接取 rounds[range.end - 1] 会拿到 undefined 并抛错。这里夹紧到当前轮数。
+  const safeEnd = Math.min(range.end, rounds.length)
+  const endRound = safeEnd > 0 ? rounds[safeEnd - 1] : undefined
+  const endMessage = endRound ? endRound.end : -1
   const visibleMessages = useMemo(
     () =>
-      range.start === 0 && range.end === rounds.length
+      range.start === 0 && safeEnd === rounds.length
         ? messages
         : messages.slice(startMessage, endMessage + 1),
-    [messages, startMessage, endMessage, range.start, range.end, rounds.length]
+    [messages, startMessage, endMessage, range.start, safeEnd, rounds.length]
   )
 
   const topSpacer = offsets[range.start] ?? 0
-  const bottomSpacer = Math.max(0, totalHeight - (offsets[range.end] ?? totalHeight))
+  const bottomSpacer = Math.max(0, totalHeight - (offsets[safeEnd] ?? totalHeight))
 
   const lastMessageId = messages.at(-1)?.id
   const scrollToBottom = useCallback(() => {
