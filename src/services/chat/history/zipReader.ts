@@ -10,9 +10,18 @@ const INFLATE_CHUNK_BYTES = 64 * 1024
  * 每个条目都要读若干次局部头（本地文件头、名字、额外字段、data descriptor），
  * 几百个条目就是上千次 `File.slice().arrayBuffer()`；这条路径在实测里占了导入
  * 读取阶段的绝大部分。整包读一次之后所有读取都变成内存 subarray。
- * 超过上限仍走分块读，避免一次性占用过多内存。
+ *
+ * 上限按设备内存分档：iOS Safari 不暴露 `navigator.deviceMemory`，
+ * 一律按最保守的 24 MB 处理（iPhone 的标签页内存上限远小于桌面）；
+ * 桌面与安卓上内存充裕时放宽到 48 MB，换取更少的 File.slice 往返。
+ * 超过上限仍走分块读，内存占用有界。
  */
-const SLURP_LIMIT_BYTES = 64 * 1024 * 1024
+const SLURP_LIMIT_BYTES = 24 * 1024 * 1024
+
+const slurpLimit = (): number => {
+  const memory = (navigator as { deviceMemory?: number }).deviceMemory
+  return typeof memory === 'number' && memory >= 4 ? SLURP_LIMIT_BYTES * 2 : SLURP_LIMIT_BYTES
+}
 
 /** ZIP 结构损坏或使用了不支持的特性 */
 export class ArchiveError extends Error {
@@ -95,7 +104,7 @@ type ReadBytes = (start: number, length: number) => Promise<Uint8Array>
  * 大归档退回按需分块读，避免一次性占用过多内存。
  */
 const makeReader = async (file: File): Promise<{ read: ReadBytes }> => {
-  if (file.size <= SLURP_LIMIT_BYTES) {
+  if (file.size <= slurpLimit()) {
     const all = new Uint8Array(await file.arrayBuffer())
     return {
       read: async (start, length) => {
@@ -106,7 +115,7 @@ const makeReader = async (file: File): Promise<{ read: ReadBytes }> => {
       },
     }
   }
-  return { read: (start, length) => readBytes(file, start, length) }
+  return makeWindowedReader(file)
 }
 
 const readBytes = async (file: File, start: number, length: number) => {
@@ -118,6 +127,39 @@ const readBytes = async (file: File, start: number, length: number) => {
     invalid()
   }
   return bytes
+}
+
+/** 滚动窗口大小：比条目数据块大，顺序读取时能命中大多数请求。 */
+const WINDOW_BYTES = 2 * 1024 * 1024
+
+/**
+ * 大归档用的窗口读取器。
+ *
+ * 直接按需 `File.slice` 时，每个条目的若干次局部头读取就是一次系统调用，
+ * 几百个条目能把读取阶段拖到整体读入的 3 倍以上。这里保留一个 2 MB 的滚动窗口：
+ * 顺序读取几乎全部命中内存，跨窗口时才重新读一次，内存占用与归档大小无关。
+ */
+const makeWindowedReader = (file: File): { read: ReadBytes } => {
+  let windowStart = -1
+  let window: Uint8Array = new Uint8Array(0)
+  const read: ReadBytes = async (start, length) => {
+    if (start < 0 || length < 0 || start + length > file.size) {
+      invalid()
+    }
+    // 超过窗口的请求（大条目数据块）直接读，避免为了它把整个窗口作废。
+    if (length > WINDOW_BYTES) {
+      return readBytes(file, start, length)
+    }
+    const end = start + length
+    if (windowStart < 0 || start < windowStart || end > windowStart + window.length) {
+      const from = Math.max(0, Math.min(start, file.size - WINDOW_BYTES))
+      const to = Math.min(file.size, from + WINDOW_BYTES)
+      window = new Uint8Array(await file.slice(from, to).arrayBuffer())
+      windowStart = from
+    }
+    return window.subarray(start - windowStart, end - windowStart)
+  }
+  return { read }
 }
 
 /** ZIP64、分卷与加密文件不属于导出格式，一律拒绝。 */

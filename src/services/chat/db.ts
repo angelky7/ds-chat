@@ -304,7 +304,15 @@ export const commitStaging = async (
     : 0
   let moved = 0
   const summaries: SessionSummary[] = []
+  // 每攒到这么多写入就先等一次：既避免逐条 await 的微任务往返，
+  // 也不会在几十万条记录的归档上把成千上万个 promise 全堆在内存里（iOS 上尤其重要）。
+  const FLUSH_EVERY = 256
   const pending: Promise<unknown>[] = []
+  const drain = async () => {
+    if (pending.length >= FLUSH_EVERY) {
+      await Promise.all(pending.splice(0))
+    }
+  }
   const tx = database.transaction(
     ['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging'],
     'readwrite'
@@ -329,6 +337,7 @@ export const commitStaging = async (
           pending.push(tx.objectStore('sessionSummaries').put(summary))
           summaries.push(toSessionSummary(summary))
         }
+        await drain()
       }
       await tx.objectStore(from).clear()
     } catch (error) {
