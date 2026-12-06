@@ -10,7 +10,7 @@ import {
   ArchiveError,
   isZipFile,
   readArchive,
-  readEntry,
+  readEntryBytes,
   skipEntry,
   type ArchiveEntry,
 } from './zipReader.js'
@@ -51,7 +51,8 @@ const isPreamble = (path: string) =>
   path === USER_PATH || path.startsWith('__MACOSX/') || path === '.DS_Store' || path === 'Thumbs.db'
 
 const readJson = async (entry: ArchiveEntry): Promise<unknown> => {
-  const text = await (await readEntry(entry)).text()
+  // 直接从字节解码：图片走原始字节，JSON 也不需要中途包一层 Blob。
+  const text = new TextDecoder().decode(await readEntryBytes(entry))
   try {
     return JSON.parse(text)
   } catch {
@@ -111,7 +112,7 @@ export const importArchive = async (
 
   // 分批写入暂存：逐条/逐张开事务在手机上开销很大。
   const pendingSessions: Session[] = []
-  const pendingFiles: db.StoredFile[] = []
+  const pendingFiles: { id: string; bytes: Uint8Array; mimeType: string }[] = []
   let pendingFileBytes = 0
   const flushSessions = async () => {
     if (pendingSessions.length) {
@@ -120,7 +121,7 @@ export const importArchive = async (
   }
   const flushFiles = async () => {
     if (pendingFiles.length) {
-      await db.saveStagingFiles(pendingFiles.splice(0))
+      await db.saveStagingFilesRaw(pendingFiles.splice(0))
       pendingFileBytes = 0
     }
   }
@@ -130,10 +131,11 @@ export const importArchive = async (
       await skipEntry(entry)
       return
     }
-    const data = await readEntry(entry)
-    const type = imageType(new Uint8Array(await data.slice(0, 16).arrayBuffer()))
-    pendingFiles.push({ id, blob: new Blob([data], { type }) })
-    pendingFileBytes += data.size
+    const bytes = await readEntryBytes(entry)
+    const type = imageType(bytes.subarray(0, 16))
+    // 直接保存原始字节：MIME 与图片身份在写入时已确定，不再回填会话 JSON。
+    pendingFiles.push({ id, bytes, mimeType: type })
+    pendingFileBytes += bytes.byteLength
     stored.set(id, type)
     if (pendingFiles.length >= 20 || pendingFileBytes >= 8 * 1024 * 1024) {
       await flushFiles()
@@ -213,7 +215,7 @@ export const importArchive = async (
   checkCancelled()
   await flushSessions()
   await flushFiles()
-  // 回填 MIME 与随后的一整库替换都属于写入阶段，进度条切成不确定态。
+  // 随后的一整库替换属于写入阶段，进度条切成不确定态。
+  // 图片 MIME 已在写入暂存时确定，写入正式库时无需再遍历会话回填。
   progress.onStage?.('writing')
-  await db.updateStagingFileTypes(stored)
 }

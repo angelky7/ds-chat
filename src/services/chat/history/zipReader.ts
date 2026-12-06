@@ -4,6 +4,15 @@ const READ_CHUNK_BYTES = 256 * 1024
 // 控制每轮同步解压的工作量；输出交给调用方保存后才继续读取。
 // 8KB 时每个图片会产生上百次 yield 与 Blob 创建，在手机上明显拖慢导入。
 const INFLATE_CHUNK_BYTES = 64 * 1024
+/**
+ * 不超过这个体积的归档整体读进内存后再解析。
+ *
+ * 每个条目都要读若干次局部头（本地文件头、名字、额外字段、data descriptor），
+ * 几百个条目就是上千次 `File.slice().arrayBuffer()`；这条路径在实测里占了导入
+ * 读取阶段的绝大部分。整包读一次之后所有读取都变成内存 subarray。
+ * 超过上限仍走分块读，避免一次性占用过多内存。
+ */
+const SLURP_LIMIT_BYTES = 64 * 1024 * 1024
 
 /** ZIP 结构损坏或使用了不支持的特性 */
 export class ArchiveError extends Error {
@@ -79,6 +88,27 @@ const updateCrc = (crc: number, bytes: Uint8Array): number => {
   return crc >>> 0
 }
 
+type ReadBytes = (start: number, length: number) => Promise<Uint8Array>
+
+/**
+ * 小归档整体读入：把成百上千次 File.slice 变成内存 subarray。
+ * 大归档退回按需分块读，避免一次性占用过多内存。
+ */
+const makeReader = async (file: File): Promise<{ read: ReadBytes }> => {
+  if (file.size <= SLURP_LIMIT_BYTES) {
+    const all = new Uint8Array(await file.arrayBuffer())
+    return {
+      read: async (start, length) => {
+        if (start < 0 || length < 0 || start + length > all.length) {
+          invalid()
+        }
+        return all.subarray(start, start + length)
+      },
+    }
+  }
+  return { read: (start, length) => readBytes(file, start, length) }
+}
+
 const readBytes = async (file: File, start: number, length: number) => {
   if (start < 0 || length < 0 || start + length > file.size) {
     invalid()
@@ -132,12 +162,12 @@ type Entry = {
   offset: number
 }
 
-const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: number }> => {
-  if (file.size < 22) {
+const readDirectory = async (read: ReadBytes, fileSize: number): Promise<{ entries: Entry[]; offset: number }> => {
+  if (fileSize < 22) {
     invalid()
   }
-  const tailStart = Math.max(0, file.size - 22 - 0xffff)
-  const tail = await readBytes(file, tailStart, file.size - tailStart)
+  const tailStart = Math.max(0, fileSize - 22 - 0xffff)
+  const tail = await read(tailStart, fileSize - tailStart)
   const tailView = viewOf(tail)
   let end = tail.length - 22
   while (
@@ -169,14 +199,14 @@ const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: nu
   // 中心目录通常只有几十 KB；一次读入可避免每个条目发起 2～3 次 File.slice().arrayBuffer()。
   // 异常大的目录退回逐段读取，避免一次分配过多内存。
   const directory =
-    size <= 16 * 1024 * 1024 ? await readBytes(file, offset, size) : null
+    size <= 16 * 1024 * 1024 ? await read(offset, size) : null
   const readDirectoryBytes = async (position: number, length: number) => {
     if (position < 0 || length < 0 || position + length > size) {
       invalid()
     }
     return directory
       ? directory.subarray(position, position + length)
-      : readBytes(file, offset + position, length)
+      : read(offset + position, length)
   }
   let cursor = 0
   for (let index = 0; index < count; index++) {
@@ -236,11 +266,11 @@ const readDirectory = async (file: File): Promise<{ entries: Entry[]; offset: nu
   return { entries: entries.sort((a, b) => a.offset - b.offset), offset }
 }
 
-const readEntryOffset = async (file: File, entry: Entry, boundary: number) => {
+const readEntryOffset = async (read: ReadBytes, entry: Entry, boundary: number) => {
   if (entry.offset + 30 > boundary) {
     invalid()
   }
-  const view = viewOf(await readBytes(file, entry.offset, 30))
+  const view = viewOf(await read(entry.offset, 30))
   const nameLength = view.getUint16(26, true)
   const extraLength = view.getUint16(28, true)
   const start = entry.offset + 30 + nameLength + extraLength
@@ -264,7 +294,7 @@ const readEntryOffset = async (file: File, entry: Entry, boundary: number) => {
       invalid()
     }
   }
-  const metadata = await readBytes(file, entry.offset + 30, nameLength + extraLength)
+  const metadata = await read(entry.offset + 30, nameLength + extraLength)
   if (entry.name.some((byte, index) => byte !== metadata[index])) {
     invalid()
   }
@@ -273,7 +303,7 @@ const readEntryOffset = async (file: File, entry: Entry, boundary: number) => {
     if (end + 12 > boundary) {
       invalid()
     }
-    const descriptor = viewOf(await readBytes(file, end, Math.min(16, boundary - end)))
+    const descriptor = viewOf(await read(end, Math.min(16, boundary - end)))
     const shift = descriptor.getUint32(0, true) === 0x08074b50 ? 4 : 0
     if (
       shift + 12 > descriptor.byteLength ||
@@ -305,7 +335,8 @@ export async function* readArchive(
   file: File,
   onBytes?: ArchiveBytesReporter
 ): AsyncGenerator<ArchiveEntry> {
-  const directory = await readDirectory(file)
+  const reader = await makeReader(file)
+  const directory = await readDirectory(reader.read, file.size)
   // 目录条目不计入总量：它们没有数据，也不产出 ArchiveEntry。
   const total = directory.entries.reduce(
     (sum, entry) => (entry.path.endsWith('/') ? sum : sum + entry.size),
@@ -314,7 +345,7 @@ export async function* readArchive(
   let completedBytes = 0
   for (const [index, entry] of directory.entries.entries()) {
     const boundary = directory.entries[index + 1]?.offset ?? directory.offset
-    const start = await readEntryOffset(file, entry, boundary)
+    const start = await readEntryOffset(reader.read, entry, boundary)
     if (entry.path.endsWith('/')) {
       continue
     }
@@ -371,8 +402,11 @@ export async function* readArchive(
   }
 }
 
-/** 读出整个条目：会话 JSON 需要完整解析，图片需要识别类型后整张保存。 */
-export const readEntry = async (entry: ArchiveEntry): Promise<Blob> => {
+/**
+ * 读出一个条目的原始字节。会话 JSON 直接解码文本，图片直接入库存字节，
+ * 都不需要再包一层 Blob 再转回来（大归档里这层往返是整份拷贝）。
+ */
+export const readEntryBytes = async (entry: ArchiveEntry): Promise<Uint8Array> => {
   // 一次性分配目标缓冲区，避免每个解压分片都创建一个 Blob（手机上开销很大）。
   const bytes = new Uint8Array(entry.size)
   let offset = 0
@@ -380,8 +414,12 @@ export const readEntry = async (entry: ArchiveEntry): Promise<Blob> => {
     bytes.set(chunk as Uint8Array<ArrayBufferLike>, offset)
     offset += chunk.length
   }
-  return new Blob([bytes as Uint8Array<ArrayBuffer>])
+  return bytes
 }
+
+/** 读出整个条目的 Blob；仅在确实需要 Blob 的调用点使用。 */
+export const readEntry = async (entry: ArchiveEntry): Promise<Blob> =>
+  new Blob([(await readEntryBytes(entry)) as Uint8Array<ArrayBuffer>])
 
 /** 不需要的条目也要读完，以校验大小与 CRC。 */
 export const skipEntry = async (entry: ArchiveEntry): Promise<void> => {

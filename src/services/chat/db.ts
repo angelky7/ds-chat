@@ -232,6 +232,31 @@ const putFiles = async (store: 'files' | 'filesStaging', files: StoredFile[]) =>
 
 export const saveFiles = (files: StoredFile[]): Promise<void> => putFiles('files', files)
 
+/**
+ * 导入用：直接写已解压好的字节，避免「Uint8Array → Blob → arrayBuffer」两次整份拷贝。
+ * 大归档里每张图片都要走这一趟，拷贝与 Blob 分配在手机上开销明显。
+ */
+export const saveStagingFilesRaw = async (
+  records: { id: string; bytes: Uint8Array; mimeType: string }[]
+): Promise<void> => {
+  if (records.length === 0) {
+    return
+  }
+  const tx = (await getDB()).transaction('filesStaging', 'readwrite')
+  const store = tx.objectStore('filesStaging')
+  await Promise.all([
+    ...records.map((record) => {
+      // subarray 的 buffer 可能更大，按实际范围切出精确的 ArrayBuffer
+      const buffer = record.bytes.buffer.slice(
+        record.bytes.byteOffset,
+        record.bytes.byteOffset + record.bytes.byteLength
+      ) as ArrayBuffer
+      return store.put({ id: record.id, buffer, mimeType: record.mimeType })
+    }),
+    tx.done,
+  ])
+}
+
 export const loadFile = async (id: string): Promise<Blob | undefined> =>
   blobOf(await (await getDB()).get('files', id))
 
@@ -261,39 +286,13 @@ export const addStagingSessions = async (sessions: Session[]): Promise<void> => 
 export const saveStagingFiles = (files: StoredFile[]): Promise<void> =>
   putFiles('filesStaging', files)
 
-/** 图片位于会话 JSON 之后；全部读完后回填具体 MIME，保留归档给出的 isImage 标识。 */
-export const updateStagingFileTypes = async (types: ReadonlyMap<string, string>): Promise<void> => {
-  const tx = (await getDB()).transaction('sessionsStaging', 'readwrite')
-  await Promise.all([
-    (async () => {
-      for (let cursor = await tx.store.openCursor(); cursor; cursor = await cursor.continue()) {
-        const session = cursor.value
-        let changed = false
-        for (const message of session.messages) {
-          if (message.role !== 'user') {
-            continue
-          }
-          for (const file of message.files) {
-            const type = types.get(file.id) ?? ''
-            if (file.mimeType !== type) {
-              file.mimeType = type
-              changed = true
-            }
-          }
-        }
-        if (changed) {
-          await cursor.update(session)
-        }
-      }
-    })(),
-    tx.done,
-  ])
-}
-
 /**
  * 导入完成后用暂存替换正式数据：同一事务中替换会话、摘要和原件，并清空暂存。
  * 逐条游标复制，同一时间只读取一条记录；事务失败时整体回滚，正式数据不变。
  * `onProgress` 按搬移的记录条数（会话 + 原件各一条）汇报，供导入进度弹窗使用。
+ *
+ * 写入不再逐条 `await`：IDB 事务本身按请求顺序执行，逐条等待只是多出几千次
+ * 微任务往返；把写入 promise 收集起来与 `tx.done` 一起等待即可，错误照常整体回滚。
  */
 export const commitStaging = async (
   onProgress?: (done: number, total: number) => void
@@ -305,6 +304,7 @@ export const commitStaging = async (
     : 0
   let moved = 0
   const summaries: SessionSummary[] = []
+  const pending: Promise<unknown>[] = []
   const tx = database.transaction(
     ['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging'],
     'readwrite'
@@ -321,12 +321,12 @@ export const commitStaging = async (
         cursor;
         cursor = await cursor.continue()
       ) {
-        await target.put(cursor.value)
+        pending.push(target.put(cursor.value))
         moved += 1
         onProgress?.(moved, total)
         if (to === 'sessions') {
           const summary = storedSummary(cursor.value as Session)
-          await tx.objectStore('sessionSummaries').put(summary)
+          pending.push(tx.objectStore('sessionSummaries').put(summary))
           summaries.push(toSessionSummary(summary))
         }
       }
@@ -338,6 +338,8 @@ export const commitStaging = async (
     }
   }
   await Promise.all([move('sessionsStaging', 'sessions'), move('filesStaging', 'files'), tx.done])
+  // 写入错误只会体现在事务上；这里再等一次，确保有失败时能抛给调用方。
+  await Promise.all(pending)
   // 直接返回本次提交的列表，调用方无需在替换成功后再发起可能失败的读取。
   return summaries
 }
