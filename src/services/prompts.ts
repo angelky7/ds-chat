@@ -281,7 +281,7 @@ export const resolveActiveOpening = (model: string): OpeningMessage[] => {
   const { presets, activeId } = usePrompts.getState()
   const preset = presets.find((item) => item.id === activeId)
   return (preset?.opening ?? [])
-    .filter((message) => message.content.trim())
+    .filter((message) => typeof message.content === 'string' && message.content.trim() !== '')
     .map((message) => ({ ...message, content: renderPrompt(message.content, model) }))
 }
 

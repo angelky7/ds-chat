@@ -25,12 +25,12 @@ const LIST_PADDING_TOP = 15
 const SUMMARY_LIMIT = 240
 
 const summarize = (message: UserMessage, attachmentLabel: string) => {
-  const head = message.content.length > SUMMARY_LIMIT
-    ? message.content.slice(0, SUMMARY_LIMIT)
-    : message.content
+  // 历史数据可能缺 content / files，缺字段按空处理，不能抛错
+  const content = typeof message.content === 'string' ? message.content : ''
+  const head = content.length > SUMMARY_LIMIT ? content.slice(0, SUMMARY_LIMIT) : content
   const oneLine = head.replace(/\s+/g, ' ').trim()
   if (!oneLine) {
-    return message.files.length > 0 ? attachmentLabel : '—'
+    return Array.isArray(message.files) && message.files.length > 0 ? attachmentLabel : '—'
   }
   return oneLine
 }
@@ -307,7 +307,7 @@ export const RoundOutline = ({
               className={clsx(styles.row, active && styles.active)}
               data-round-outline-item
               data-round-outline-id={message.id}
-              title={message.content.trim() || summaries.get(message.id)}
+              title={(typeof message.content === 'string' ? message.content : '').trim() || summaries.get(message.id)}
               aria-current={active ? 'true' : undefined}
               onClick={() => reveal(message.id)}
             >

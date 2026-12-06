@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { toSessionSummary, type Session, type SessionSummary } from './types.js'
+import { sanitizeSession } from './sanitize.js'
 
 /** IndexedDB 存储结构版本；新增或调整存储、索引时递增。 */
 const DB_VERSION = 11
@@ -100,8 +101,10 @@ const getDB = () =>
 export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
   (await (await getDB()).getAll('sessionSummaries')).map(toSessionSummary)
 
-export const loadSession = async (id: string): Promise<Session | undefined> =>
-  (await getDB()).get('sessions', id)
+export const loadSession = async (id: string): Promise<Session | undefined> => {
+  const session = await (await getDB()).get('sessions', id)
+  return session ? sanitizeSession(session) : undefined
+}
 
 export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<void> => {
   const summary = storedSummary(session)
@@ -186,7 +189,7 @@ export const forEachSession = async (
   const done = tx.done.catch(() => undefined)
   let stopped = false
   for (let cursor = await tx.store.openCursor(); cursor; cursor = await cursor.continue()) {
-    if (visit(cursor.value as Session) === false) {
+    if (visit(sanitizeSession(cursor.value as Session)) === false) {
       stopped = true
       break
     }

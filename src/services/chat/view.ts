@@ -163,17 +163,19 @@ const joinTextBlocks = (
   let markdown = ''
   let text = ''
   for (const block of blocks) {
-    text += block.text
+    // 历史数据里的文本块可能缺 text 字段，缺了按空串处理，不能抛错
+    const source = typeof block.text === 'string' ? block.text : ''
+    text += source
     const indexes = new Set<number>()
     for (const citation of block.citations ?? []) {
       indexes.add(registry.add(citation.url, citation.title, null).index)
     }
-    const body = indexes.size > 0 ? block.text.trimEnd() : block.text
+    const body = indexes.size > 0 ? source.trimEnd() : source
     markdown += body
     for (const index of indexes) {
       markdown += `[citation:${index}]`
     }
-    markdown += block.text.slice(body.length)
+    markdown += source.slice(body.length)
   }
   // 提示可能横跨多个流式文本块，因此在拼接完成后再过滤。
   return { markdown: hideRawSearchPrompt(markdown), text: hideRawSearchPrompt(text) }

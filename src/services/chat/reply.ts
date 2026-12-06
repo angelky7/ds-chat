@@ -299,12 +299,17 @@ const toAssistantParam = (
   let text: TextBlockParam | null = null
   for (const block of blocks) {
     // 空思考不改变续写位置，也不应把两段正文隔开，导致后端额外插入空行。
-    if (prefix && block.type === 'thinking' && !block.thinking.trim()) {
+    if (
+      prefix &&
+      block.type === 'thinking' &&
+      typeof block.thinking === 'string' &&
+      !block.thinking.trim()
+    ) {
       continue
     }
     if (block.type === 'text') {
       // 模型偶尔把服务端注入的搜索提示原样输出；不把它带回后续请求的上下文。
-      const cleaned = block.text.replace(RAW_SEARCH_PROMPT, '')
+      const cleaned = (typeof block.text === 'string' ? block.text : '').replace(RAW_SEARCH_PROMPT, '')
       if (!cleaned) {
         continue
       }
@@ -492,8 +497,12 @@ export const toRequestMessages = (
     if (
       assistant.content.some(
         (block) =>
-          (block.type === 'text' && block.text.trim()) ||
-          (block.type === 'thinking' && block.thinking.trim())
+          (block.type === 'text' &&
+            typeof block.text === 'string' &&
+            block.text.trim() !== '') ||
+          (block.type === 'thinking' &&
+            typeof block.thinking === 'string' &&
+            block.thinking.trim() !== '')
       )
     ) {
       messages.push(assistant)

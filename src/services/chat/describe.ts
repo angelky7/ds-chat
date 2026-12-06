@@ -74,7 +74,9 @@ export const describeReply = (
   if (reply.stopReason === 'max_tokens' && options.truncationHint !== false) {
     // 输出额度是「思考 + 正文」共享的。思考先输出，额度被它吃光时正文一个字都没有，
     // 服务端仍以正常结束收尾 —— 不说明的话，用户看到的就是「只有思考，回答不见了」。
-    const hasAnswer = reply.blocks.some((block) => block.type === 'text' && block.text.trim())
+    const hasAnswer = reply.blocks.some(
+      (block) => block.type === 'text' && typeof block.text === 'string' && block.text.trim() !== ''
+    )
     return {
       text: translate(hasAnswer ? 'replyOutputTruncated' : 'replyThinkingExhausted'),
     }
