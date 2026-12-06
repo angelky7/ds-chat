@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
-import { checkForUpdate } from './updateChecker.js'
+import { checkForUpdate, dismissUpdate } from './updateChecker.js'
 import { applyAppearance, useAppearance } from '../services/appearance.js'
 import { useTheme } from './theme.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
@@ -57,11 +57,19 @@ export const App = () => {
   const activeId = useChatStore((state) => state.activeId)
   const theme = useTheme()
   const appearance = useAppearance()
-  const [updateAvailable, setUpdateAvailable] = useState(false)
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null)
 
   usePreventPageScroll(isMobile)
 
-  useEffect(() => checkForUpdate(() => setUpdateAvailable(true)), [])
+  useEffect(
+    () =>
+      checkForUpdate(
+        (version) => setUpdateVersion(version),
+        // 抓到的版本与当前一致时撤掉横幅，避免「已经刷新过还一直提示」
+        () => setUpdateVersion(null)
+      ),
+    []
+  )
 
   /** 带时间戳重载，强制绕过缓存的旧 HTML/JS */
   const reloadLatest = () => {
@@ -113,10 +121,24 @@ export const App = () => {
       <div ref={frameRef} className={styles.frame}>
         {isMobile ? <MobileSider /> : siderCollapsed ? null : <Sider />}
         <main className={styles.main}>
-          {updateAvailable ? (
-            <button type="button" className={styles.updateBanner} onClick={reloadLatest}>
-              {t('updateAvailable')}
-            </button>
+          {updateVersion ? (
+            <div className={styles.updateBannerRow}>
+              <button type="button" className={styles.updateBanner} onClick={reloadLatest}>
+                {t('updateAvailable')}
+              </button>
+              <button
+                type="button"
+                className={styles.updateBannerDismiss}
+                aria-label={t('updateDismiss')}
+                onClick={() => {
+                  // 记住被忽略的版本：同一个版本不再打扰
+                  dismissUpdate(updateVersion)
+                  setUpdateVersion(null)
+                }}
+              >
+                ✕
+              </button>
+            </div>
           ) : null}
           {saveError ? (
             <div className={styles.saveError} role="alert">
